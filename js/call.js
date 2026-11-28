@@ -1,9 +1,9 @@
 // ========================================================
-// CHAMADA DE VÍDEO - CLIENT ENGINE (ULTRA-REALISTA & ROBUSTO)
-// - Câmera do cliente ativa em Picture-In-Picture (rosto do cliente)
-// - Vídeo da modelo em tela cheia com áudio
-// - Slider de arrastar para atender exclusivo
-// - Fallback automático anti-erro para foto e vídeo
+// CHAMADA DE VÍDEO - CLIENT ENGINE (ULTRA-REALISTA & INDEPENDENTE)
+// - Vídeo em loop contínuo: nunca trava nem congela
+// - Áudio com desbloqueio instantâneo para todos os celulares
+// - Suporte a qualquer duração (segundos, minutos, horas ou duração do vídeo)
+// - Câmera do cliente no topo (Picture-in-Picture)
 // ========================================================
 
 (function () {
@@ -100,15 +100,21 @@
     if (params.has("foto")) fromUrl.foto = params.get("foto");
     if (params.has("video")) fromUrl.video = params.get("video");
     if (params.has("telegram")) fromUrl.telegram = params.get("telegram");
-    if (params.has("tempo")) fromUrl.duracao = parseInt(params.get("tempo"), 10) || 60;
-    if (params.has("duracao")) fromUrl.duracao = parseInt(params.get("duracao"), 10) || 60;
+
+    if (params.has("duracao")) {
+      const d = params.get("duracao");
+      fromUrl.duracao = d === "auto" ? "auto" : parseInt(d, 10) || 60;
+    } else if (params.has("tempo")) {
+      const t = params.get("tempo");
+      fromUrl.duracao = t === "auto" ? "auto" : parseInt(t, 10) || 60;
+    }
 
     if (fromUrl.nome || fromUrl.video || fromUrl.foto || fromUrl.telegram) {
       callConfig = Object.assign({}, DEFAULT_CONFIG, fromUrl);
       return callConfig;
     }
 
-    // 3. Check IndexedDB fallback (when testing locally)
+    // 3. Fallback to local storage (for testing on same device)
     try {
       const localData = await loadFromIndexedDB("current_config");
       if (localData && (localData.video || localData.foto || localData.nome)) {
@@ -117,7 +123,6 @@
       }
     } catch (e) {}
 
-    // 4. LocalStorage
     try {
       const saved = localStorage.getItem("chamada_video_config");
       if (saved) {
@@ -130,7 +135,7 @@
     return callConfig;
   }
 
-  // IndexedDB helper
+  // IndexedDB loader
   function loadFromIndexedDB(key) {
     return new Promise((resolve) => {
       try {
@@ -160,7 +165,20 @@
     });
   }
 
-  // Render UI with Anti-Broken Image Protection
+  // Format seconds into MM:SS or HH:MM:SS
+  function formatSeconds(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds));
+    const hours = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+
+    if (hours > 0) {
+      return `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    }
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+
+  // Render UI with Anti-Broken Image & Video Preload
   function renderUI() {
     const fotoSrc = callConfig.foto || DEFAULT_CONFIG.foto;
     const nomeText = callConfig.nome || "Talita ❤️";
@@ -169,7 +187,6 @@
       elBgBlur.style.backgroundImage = `url("${fotoSrc}")`;
     }
 
-    // Protect all image tags against broken icons
     [elAvatarImg, elActiveThumb, elEndedThumb].forEach((img) => {
       if (!img) return;
       img.onerror = function () {
@@ -193,7 +210,24 @@
       elBtnTelegram.href = teleUrl;
     }
 
+    // Configure video element
     if (elCallVideo) {
+      elCallVideo.loop = (callConfig.duracao !== "auto");
+      elCallVideo.setAttribute("playsinline", "");
+      elCallVideo.setAttribute("webkit-playsinline", "");
+      elCallVideo.setAttribute("x5-playsinline", "");
+
+      // Handle video loop and ended events
+      elCallVideo.addEventListener("ended", () => {
+        if (callConfig.duracao === "auto") {
+          endCall();
+        } else {
+          elCallVideo.currentTime = 0;
+          elCallVideo.play().catch(() => {});
+        }
+      });
+
+      // Video error fallback
       elCallVideo.onerror = async function () {
         console.warn("Vídeo principal falhou. Tentando IndexedDB...");
         const localBlob = await loadFromIndexedDB("local_video_blob");
@@ -260,6 +294,10 @@
 
     window.addEventListener("touchstart", function resumeAudio() {
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      // Also pre-warm video on first touch
+      if (elCallVideo && elCallVideo.paused) {
+        elCallVideo.load();
+      }
       window.removeEventListener("touchstart", resumeAudio);
     }, { once: true });
   }
@@ -292,7 +330,7 @@
     } catch (e) {}
   }
 
-  // Activate User Front Camera (Picture-In-Picture Realism)
+  // Activate Front Camera (PIP)
   async function startUserCamera() {
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
@@ -314,7 +352,7 @@
           }
         }
       } catch (err) {
-        console.warn("Câmera frontal não autorizada ou indisponível:", err);
+        console.warn("Câmera frontal indisponível ou permissão negada:", err);
       }
     }
   }
@@ -337,17 +375,20 @@
     if (elScreenIncoming) elScreenIncoming.style.display = "none";
     if (elScreenActive) elScreenActive.style.display = "flex";
 
-    // Start client camera
+    // Activate Client Camera
     startUserCamera();
 
-    // Play Model Video
+    // Start Model Video with Sound
     if (elCallVideo) {
       elCallVideo.muted = false;
-      const p = elCallVideo.play();
-      if (p !== undefined) {
-        p.catch(() => {
+      const playPromise = elCallVideo.play();
+      if (playPromise !== undefined) {
+        playPromise.then(() => {
+          // Playing smoothly with audio!
+        }).catch((err) => {
+          console.warn("Autoplay bloqueado com som pelo navegador. Iniciando mudo e ativando no toque:", err);
           elCallVideo.muted = true;
-          elCallVideo.play();
+          elCallVideo.play().catch(() => {});
           showUnmuteToast();
         });
       }
@@ -359,28 +400,39 @@
 
   function showUnmuteToast() {
     const hint = document.createElement("div");
-    hint.textContent = "🔊 Toque na tela para ativar o áudio";
-    hint.style.cssText = "position:absolute;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.85);color:#fff;padding:10px 20px;border-radius:24px;font-size:13px;font-weight:600;z-index:40;cursor:pointer;border:1px solid rgba(255,255,255,0.2);box-shadow:0 6px 20px rgba(0,0,0,0.5);";
+    hint.textContent = "🔊 Toque na tela para ativar o áudio da modelo";
+    hint.style.cssText = "position:absolute;bottom:110px;left:50%;transform:translateX(-50%);background:rgba(255,45,117,0.9);color:#fff;padding:12px 24px;border-radius:30px;font-size:14px;font-weight:700;z-index:50;cursor:pointer;border:2px solid rgba(255,255,255,0.4);box-shadow:0 8px 30px rgba(255,45,117,0.6);text-align:center;width:max-content;max-width:90%;animation:pulseToast 1.5s infinite;";
+    
     hint.onclick = function () {
-      if (elCallVideo) elCallVideo.muted = false;
+      if (elCallVideo) {
+        elCallVideo.muted = false;
+        if (elCallVideo.paused) elCallVideo.play();
+      }
       hint.remove();
     };
+
     if (elScreenActive) elScreenActive.appendChild(hint);
-    setTimeout(() => { if (hint.parentNode) hint.remove(); }, 6000);
+    setTimeout(() => { if (hint.parentNode) hint.remove(); }, 8000);
   }
 
   // Timer
   function startCallTimer() {
-    const targetSeconds = callConfig.duracao || 60;
+    const isAuto = (callConfig.duracao === "auto");
+    const targetSeconds = isAuto ? 999999 : parseInt(callConfig.duracao, 10) || 60;
 
     timerInterval = setInterval(() => {
       const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
-      const mins = String(Math.floor(elapsed / 60)).padStart(2, "0");
-      const secs = String(elapsed % 60).padStart(2, "0");
 
-      if (elActiveTimer) elActiveTimer.textContent = `${mins}:${secs}`;
+      if (elActiveTimer) {
+        elActiveTimer.textContent = formatSeconds(elapsed);
+      }
 
-      if (elapsed >= targetSeconds) {
+      // Check if video is stuck and kick it
+      if (elCallVideo && elCallVideo.paused && !isCallEnded) {
+        elCallVideo.play().catch(() => {});
+      }
+
+      if (!isAuto && elapsed >= targetSeconds) {
         endCall();
       }
     }, 1000);
@@ -397,14 +449,9 @@
 
     if (elCallVideo) elCallVideo.pause();
 
-    const elapsed = Math.min(
-      Math.floor((Date.now() - callStartTime) / 1000),
-      callConfig.duracao || 60
-    );
-    const mins = String(Math.floor(elapsed / 60)).padStart(2, "0");
-    const secs = String(elapsed % 60).padStart(2, "0");
+    const elapsed = Math.floor((Date.now() - callStartTime) / 1000);
     if (elEndedDuration) {
-      elEndedDuration.textContent = `Duração da chamada: ${mins}:${secs}`;
+      elEndedDuration.textContent = `Duração da chamada: ${formatSeconds(elapsed)}`;
     }
 
     if (elScreenActive) elScreenActive.style.display = "none";
@@ -416,7 +463,7 @@
     }
   }
 
-  // Swipe to Answer Slider Logic
+  // Slider Drag Logic
   function initSlider() {
     if (!elSliderTrack || !elSliderHandle) return;
 
@@ -435,6 +482,10 @@
       startX = getClientX(e);
       maxDrag = elSliderTrack.clientWidth - elSliderHandle.clientWidth - 8;
       elSliderHandle.style.transition = "none";
+
+      // Unlock audio & video on touchstart gesture
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      if (elCallVideo) elCallVideo.load();
     }
 
     function onMove(e) {
@@ -445,8 +496,8 @@
 
       elSliderHandle.style.transform = `translateX(${currentX}px)`;
 
-      // If dragged 75% across, trigger answer
-      if (currentX >= maxDrag * 0.75) {
+      // When dragged past 70%, trigger answer
+      if (currentX >= maxDrag * 0.7) {
         isDragging = false;
         elSliderHandle.style.transform = `translateX(${maxDrag}px)`;
         answerCall();
@@ -458,7 +509,11 @@
       isDragging = false;
       elSliderHandle.style.transition = "transform 0.25s ease-out";
       if (!isCallAnswered) {
-        elSliderHandle.style.transform = "translateX(0px)";
+        if (currentX >= maxDrag * 0.5) {
+          answerCall();
+        } else {
+          elSliderHandle.style.transform = "translateX(0px)";
+        }
       }
     }
 
@@ -491,11 +546,16 @@
       });
     }
 
-    // Touch anywhere on active video to unmute if needed
-    if (elCallVideo) {
-      elCallVideo.addEventListener("click", () => {
-        if (elCallVideo.muted) {
-          elCallVideo.muted = false;
+    // Touch anywhere on active call to unmute and ensure playback
+    if (elScreenActive) {
+      elScreenActive.addEventListener("click", () => {
+        if (elCallVideo) {
+          if (elCallVideo.muted) {
+            elCallVideo.muted = false;
+          }
+          if (elCallVideo.paused) {
+            elCallVideo.play().catch(() => {});
+          }
         }
       });
     }

@@ -1,8 +1,7 @@
 // ========================================================
-// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC
-// - Upload ultra-rápido para nuvem direta (Litterbox + tmpfiles)
-// - Armazenamento redundante em IndexedDB no aparelho
-// - Geração de link 100% autônomo com parâmetros limpos
+// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC (ROBUSTO & MULTIUSUÁRIO)
+// Suporte a qualquer duração (segundos, minutos, horas, mesmo tempo do vídeo)
+// Upload seguro na nuvem com preview de vídeo direto
 // ========================================================
 
 (function () {
@@ -16,10 +15,13 @@
   const inputFileFoto = document.getElementById("adminFileFoto");
   const inputTelegram = document.getElementById("adminTelegram");
   const inputTempo = document.getElementById("adminTempo");
+  const inputTempoUnidade = document.getElementById("adminTempoUnidade");
+  const tempoCalculadoHint = document.getElementById("tempoCalculadoHint");
 
   const previewVideoWrap = document.getElementById("previewVideoWrap");
   const previewVideoName = document.getElementById("previewVideoName");
   const previewVideoStatus = document.getElementById("previewVideoStatus");
+  const previewVideoPlayer = document.getElementById("previewVideoPlayer");
   const btnRemoveVideo = document.getElementById("btnRemoveVideo");
 
   const previewFotoWrap = document.getElementById("previewFotoWrap");
@@ -45,9 +47,53 @@
     setTimeout(() => toast.classList.remove("show"), 3500);
   }
 
+  // Update Duration Explanation Hint
+  function updateDurationHint() {
+    if (!tempoCalculadoHint || !inputTempo || !inputTempoUnidade) return;
+
+    const unidade = inputTempoUnidade.value;
+    const val = parseInt(inputTempo.value, 10) || 0;
+
+    if (unidade === "auto") {
+      inputTempo.style.display = "none";
+      tempoCalculadoHint.textContent = "✓ A chamada durará exatamente o tempo do vídeo (finaliza quando o vídeo acabar)";
+      tempoCalculadoHint.style.color = "#10d070";
+      return;
+    }
+
+    inputTempo.style.display = "block";
+
+    if (unidade === "s") {
+      if (val >= 60) {
+        const m = Math.floor(val / 60);
+        const rem = val % 60;
+        tempoCalculadoHint.textContent = `Duração: ${val} segundos (${m}min ${rem > 0 ? rem + "s" : ""})`;
+      } else {
+        tempoCalculadoHint.textContent = `Duração: ${val} segundos`;
+      }
+    } else if (unidade === "m") {
+      const segs = val * 60;
+      if (val >= 60) {
+        const h = (val / 60).toFixed(1);
+        tempoCalculadoHint.textContent = `Duração: ${val} minutos (${h} hora(s) / ${segs.toLocaleString()}s)`;
+      } else {
+        tempoCalculadoHint.textContent = `Duração: ${val} minutos (${segs.toLocaleString()} segundos)`;
+      }
+    } else if (unidade === "h") {
+      const segs = val * 3600;
+      const mins = val * 60;
+      tempoCalculadoHint.textContent = `Duração: ${val} hora(s) (${mins} minutos / ${segs.toLocaleString()}s)`;
+    }
+
+    tempoCalculadoHint.style.color = "#10d070";
+  }
+
+  if (inputTempo) inputTempo.addEventListener("input", updateDurationHint);
+  if (inputTempoUnidade) inputTempoUnidade.addEventListener("change", updateDurationHint);
+
   // Upload to Litterbox or tmpfiles
-  async function uploadToCloud(file) {
-    // 1. Try Litterbox (Catbox) - direct raw file & CORS *
+  async function uploadToCloud(file, onProgress) {
+    // 1. Try Litterbox
     try {
       const formData = new FormData();
       formData.append("reqtype", "fileupload");
@@ -66,7 +112,7 @@
         }
       }
     } catch (e) {
-      console.warn("Litterbox falhou, tentando tmpfiles...", e);
+      console.warn("Litterbox indisponível, tentando tmpfiles...", e);
     }
 
     // 2. Fallback: tmpfiles.org
@@ -92,7 +138,7 @@
     return null;
   }
 
-  // IndexedDB Storage
+  // Save to IndexedDB
   function saveToIndexedDB(key, data) {
     return new Promise((resolve) => {
       try {
@@ -118,50 +164,69 @@
     });
   }
 
-  // Handle Video Upload
+  // Handle Video Selection & Upload
   if (inputFileVideo) {
     inputFileVideo.addEventListener("change", async function (e) {
       const file = e.target.files[0];
       if (!file) return;
 
       isUploadingVideo = true;
+      if (btnGenerate) {
+        btnGenerate.disabled = true;
+        btnGenerate.style.opacity = "0.6";
+        btnGenerate.innerHTML = `<span>⏳ Enviando vídeo para a nuvem...</span>`;
+      }
+
+      const localBlobUrl = URL.createObjectURL(file);
 
       if (previewVideoWrap) {
         previewVideoWrap.style.display = "flex";
         if (previewVideoName) previewVideoName.textContent = file.name;
         if (previewVideoStatus) {
-          previewVideoStatus.textContent = "⏳ Enviando vídeo para a nuvem...";
+          previewVideoStatus.textContent = "⏳ Enviando vídeo para a nuvem, aguarde...";
           previewVideoStatus.style.color = "#ffaa00";
         }
       }
 
-      showToast("⏳ Enviando vídeo para a nuvem...");
+      if (previewVideoPlayer) {
+        previewVideoPlayer.src = localBlobUrl;
+        previewVideoPlayer.style.display = "block";
+        previewVideoPlayer.load();
+      }
 
-      // Save blob in IndexedDB immediately for instant local usage
+      showToast("⏳ Enviando vídeo para a nuvem... Por favor aguarde!");
+
+      // Save blob locally in IndexedDB immediately
       await saveToIndexedDB("local_video_blob", file);
 
-      // Upload to public cloud
+      // Upload to Cloud
       const cloudUrl = await uploadToCloud(file);
       isUploadingVideo = false;
 
       if (cloudUrl) {
         if (inputVideoUrl) inputVideoUrl.value = cloudUrl;
         if (previewVideoStatus) {
-          previewVideoStatus.textContent = "✓ Vídeo pronto na nuvem!";
+          previewVideoStatus.textContent = "✓ Vídeo pronto e salvo na nuvem com link direto!";
           previewVideoStatus.style.color = "#10d070";
         }
-        showToast("✓ Vídeo salvo e pronto para gerar link!");
+        showToast("✓ Vídeo salvo com sucesso na nuvem!");
       } else {
         if (previewVideoStatus) {
           previewVideoStatus.textContent = "✓ Salvo no aparelho (IndexedDB)";
           previewVideoStatus.style.color = "#10d070";
         }
-        showToast("✓ Vídeo salvo localmente no seu aparelho!");
+        showToast("✓ Salvo no seu aparelho com sucesso!");
+      }
+
+      if (btnGenerate) {
+        btnGenerate.disabled = false;
+        btnGenerate.style.opacity = "1";
+        btnGenerate.innerHTML = `<svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg><span>GERAR LINK DA CHAMADA</span>`;
       }
     });
   }
 
-  // Handle Photo Upload
+  // Handle Photo Selection & Upload
   if (inputFileFoto) {
     inputFileFoto.addEventListener("change", async function (e) {
       const file = e.target.files[0];
@@ -180,7 +245,7 @@
         }
       }
 
-      // Save blob in IndexedDB
+      // Save blob locally
       await saveToIndexedDB("local_foto_blob", file);
 
       const cloudUrl = await uploadToCloud(file);
@@ -207,11 +272,16 @@
     btnRemoveVideo.addEventListener("click", () => {
       if (inputFileVideo) inputFileVideo.value = "";
       if (inputVideoUrl) inputVideoUrl.value = "";
+      if (previewVideoPlayer) {
+        previewVideoPlayer.pause();
+        previewVideoPlayer.src = "";
+        previewVideoPlayer.style.display = "none";
+      }
       if (previewVideoWrap) previewVideoWrap.style.display = "none";
     });
   }
 
-  // Remove Foto
+  // Remove Photo
   if (btnRemoveFoto) {
     btnRemoveFoto.addEventListener("click", () => {
       if (inputFileFoto) inputFileFoto.value = "";
@@ -232,7 +302,21 @@
       let video = (inputVideoUrl && inputVideoUrl.value.trim()) || "";
       let foto = (inputFotoUrl && inputFotoUrl.value.trim()) || "";
       let telegram = (inputTelegram && inputTelegram.value.trim()) || "https://t.me/";
-      const tempo = (inputTempo && parseInt(inputTempo.value, 10)) || 60;
+
+      // Calculate total seconds based on unit
+      let tempoFinal = 60;
+      const unidade = (inputTempoUnidade && inputTempoUnidade.value) || "s";
+      const qtd = parseInt(inputTempo && inputTempo.value, 10) || 60;
+
+      if (unidade === "auto") {
+        tempoFinal = "auto";
+      } else if (unidade === "s") {
+        tempoFinal = qtd;
+      } else if (unidade === "m") {
+        tempoFinal = qtd * 60;
+      } else if (unidade === "h") {
+        tempoFinal = qtd * 3600;
+      }
 
       if (!telegram.startsWith("http")) {
         telegram = "https://" + telegram;
@@ -246,7 +330,7 @@
         video: video || fallbackVideo,
         foto: foto || fallbackFoto,
         telegram: telegram,
-        duracao: tempo
+        duracao: tempoFinal
       };
 
       // Save locally
@@ -268,8 +352,8 @@
         encodedData = btoa(unescape(encodeURIComponent(jsonStr)));
       } catch (e) {}
 
-      // Build Link with clean direct parameters
-      let finalUrl = `${baseUrl}/?nome=${encodeURIComponent(nome)}&duracao=${tempo}&telegram=${encodeURIComponent(telegram)}`;
+      // Build Link
+      let finalUrl = `${baseUrl}/?nome=${encodeURIComponent(nome)}&duracao=${tempoFinal}&telegram=${encodeURIComponent(telegram)}`;
       if (foto && foto.startsWith("http")) {
         finalUrl += `&foto=${encodeURIComponent(foto)}`;
       }
@@ -315,7 +399,7 @@
     });
   }
 
-  // Pre-load saved configs
+  // Load Saved Defaults
   try {
     const saved = localStorage.getItem("chamada_video_config");
     if (saved) {
@@ -324,8 +408,25 @@
       if (inputVideoUrl && data.video && data.video.startsWith("http")) inputVideoUrl.value = data.video;
       if (inputFotoUrl && data.foto && data.foto.startsWith("http")) inputFotoUrl.value = data.foto;
       if (inputTelegram && data.telegram) inputTelegram.value = data.telegram;
-      if (inputTempo && data.duracao) inputTempo.value = data.duracao;
+      if (data.duracao) {
+        if (data.duracao === "auto") {
+          if (inputTempoUnidade) inputTempoUnidade.value = "auto";
+        } else {
+          const d = parseInt(data.duracao, 10);
+          if (d >= 3600 && d % 3600 === 0) {
+            if (inputTempo) inputTempo.value = d / 3600;
+            if (inputTempoUnidade) inputTempoUnidade.value = "h";
+          } else if (d >= 60 && d % 60 === 0) {
+            if (inputTempo) inputTempo.value = d / 60;
+            if (inputTempoUnidade) inputTempoUnidade.value = "m";
+          } else {
+            if (inputTempo) inputTempo.value = d;
+            if (inputTempoUnidade) inputTempoUnidade.value = "s";
+          }
+        }
+      }
     }
   } catch (e) {}
 
+  updateDurationHint();
 })();
