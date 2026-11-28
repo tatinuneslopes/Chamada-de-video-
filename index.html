@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, shrink-to-fit=no">
+  <title>Chamada de Vídeo</title>
+  <link rel="stylesheet" href="css/call.css">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2310d070'><path d='M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z'/></svg>">
+  <meta name="theme-color" content="#0b0c10">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+</head>
+<body>
+
+  <div class="call-container">
+    
+    <!-- Background Blur with Model Photo -->
+    <div class="call-bg-blur" id="callBgBlur"></div>
+    <div class="call-overlay"></div>
+
+    <!-- Discreet Admin Shortcut (Top Right) -->
+    <a href="admin.html" class="admin-shortcut-btn" title="Painel do Criador / Admin">
+      <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+    </a>
+
+    <!-- ========================================================
+         SCREEN 1: INCOMING CALL (RECEBENDO CHAMADA)
+         ======================================================== -->
+    <div class="screen-incoming" id="screenIncoming">
+      
+      <!-- Top Caller Header -->
+      <div class="incoming-top">
+        <div class="incoming-tag">
+          <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+          <span>CHAMADA DE VÍDEO</span>
+        </div>
+
+        <div class="avatar-wrap">
+          <div class="avatar-ring"></div>
+          <div class="avatar-ring"></div>
+          <img src="" alt="Modelo" class="avatar-img" id="avatarImg">
+        </div>
+
+        <h1 class="incoming-name" id="callerName">Chamada Recebida</h1>
+        <div class="incoming-status">
+          <span>Chamando</span>
+          <span class="dots-loader"></span>
+        </div>
+      </div>
+
+      <!-- Bottom Answer / Swipe Controls -->
+      <div class="incoming-bottom">
+        
+        <!-- Interactive Swipe to Answer Slider -->
+        <div class="slider-container" id="sliderTrack">
+          <div class="slider-text">Arraste para atender</div>
+          <div class="slider-handle" id="sliderHandle">
+            <svg viewBox="0 0 24 24"><path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 0 0-1.01.24l-2.2 2.2a15.053 15.053 0 0 1-6.59-6.59l2.2-2.21a.96.96 0 0 0 .25-1A11.36 11.36 0 0 1 8.5 3.92c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.5c0-.54-.45-.99-.99-.99z"/></svg>
+          </div>
+        </div>
+
+        <!-- Direct Tap Buttons -->
+        <div class="direct-actions-row">
+          <div style="display:flex; flex-direction:column; align-items:center;">
+            <button class="action-btn-circle btn-decline" id="btnDeclineDirect">
+              <svg viewBox="0 0 24 24" style="transform: rotate(135deg);"><path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 0 0-1.01.24l-2.2 2.2a15.053 15.053 0 0 1-6.59-6.59l2.2-2.21a.96.96 0 0 0 .25-1A11.36 11.36 0 0 1 8.5 3.92c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.5c0-.54-.45-.99-.99-.99z"/></svg>
+            </button>
+            <span class="action-label">Recusar</span>
+          </div>
+
+          <div style="display:flex; flex-direction:column; align-items:center;">
+            <button class="action-btn-circle btn-accept" id="btnAcceptDirect">
+              <svg viewBox="0 0 24 24"><path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 0 0-1.01.24l-2.2 2.2a15.053 15.053 0 0 1-6.59-6.59l2.2-2.21a.96.96 0 0 0 .25-1A11.36 11.36 0 0 1 8.5 3.92c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.5c0-.54-.45-.99-.99-.99z"/></svg>
+            </button>
+            <span class="action-label">Atender</span>
+          </div>
+        </div>
+
+      </div>
+
+    </div>
+
+    <!-- ========================================================
+         SCREEN 2: ACTIVE CALL (CHAMADA ATIVA - VÍDEO)
+         ======================================================== -->
+    <div class="screen-active" id="screenActive">
+      
+      <!-- Video Player Stream -->
+      <div class="video-player-wrap">
+        <video id="callVideo" playsinline preload="auto" x5-playsinline webkit-playsinline></video>
+      </div>
+
+      <!-- Top Active Bar -->
+      <div class="active-top-bar">
+        <div class="active-caller-info">
+          <img src="" alt="Caller" class="active-caller-thumb" id="activeThumb">
+          <div class="active-caller-meta">
+            <span class="active-caller-name" id="activeName">Modelo</span>
+            <div class="active-caller-time">
+              <span class="live-dot"></span>
+              <span id="activeTimer">00:00</span>
+            </div>
+          </div>
+        </div>
+        <div class="active-status-badge">AO VIVO</div>
+      </div>
+
+      <!-- Floating PIP Self Camera (User Preview) -->
+      <div class="self-pip-wrap">
+        <video id="selfCameraVideo" autoplay playsinline muted></video>
+        <div class="self-pip-placeholder">
+          <svg viewBox="0 0 24 24"><path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>
+          <span>Você</span>
+        </div>
+      </div>
+
+      <!-- Bottom Call Controls Floating Bar -->
+      <div class="active-bottom-bar">
+        <button class="control-btn" id="btnToggleMic" title="Silenciar microfone">
+          <svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z"/><path d="M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
+        </button>
+
+        <button class="control-btn btn-hangup" id="btnHangup" title="Desligar">
+          <svg viewBox="0 0 24 24"><path d="M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 0 0-1.01.24l-2.2 2.2a15.053 15.053 0 0 1-6.59-6.59l2.2-2.21a.96.96 0 0 0 .25-1A11.36 11.36 0 0 1 8.5 3.92c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1 0 9.39 7.61 17 17 17 .55 0 1-.45 1-1v-3.5c0-.54-.45-.99-.99-.99z"/></svg>
+        </button>
+
+        <button class="control-btn" id="btnToggleCam" title="Virar câmera">
+          <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg>
+        </button>
+      </div>
+
+    </div>
+
+    <!-- ========================================================
+         SCREEN 3: CALL ENDED & TELEGRAM CTA (TELA FINAL)
+         ======================================================== -->
+    <div class="screen-ended" id="screenEnded">
+      
+      <div class="ended-top">
+        <div class="ended-badge">
+          <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg>
+          <span>CHAMADA ENCERRADA</span>
+        </div>
+
+        <div class="ended-avatar-wrap">
+          <img src="" alt="Modelo" id="endedThumb">
+        </div>
+
+        <h2 class="ended-name" id="endedName">Modelo</h2>
+        <div class="ended-duration" id="endedDuration">Duração da chamada: 01:00</div>
+      </div>
+
+      <div class="ended-card">
+        <h4 id="endedTitle">Gostou da chamada exclusiva?</h4>
+        <p id="endedDesc">Minha chamada foi finalizada, mas eu estou te esperando agora no Telegram para continuarmos conversando no privado!</p>
+      </div>
+
+      <div class="ended-bottom">
+        <!-- Glowing Pink Button -->
+        <a href="https://t.me/" class="btn-telegram-pink" id="btnTelegram" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 0 0-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z"/></svg>
+          <span>CONTINUAR NO TELEGRAM</span>
+        </a>
+        <div class="discreet-hint">Toque no botão acima para voltar ao seu chat</div>
+      </div>
+
+    </div>
+
+  </div>
+
+  <script src="js/call.js"></script>
+</body>
+</html>
