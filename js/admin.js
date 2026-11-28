@@ -1,5 +1,8 @@
 // ========================================================
-// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC (ROBUSTO)
+// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC
+// - Upload ultra-rápido para nuvem direta (Litterbox + tmpfiles)
+// - Armazenamento redundante em IndexedDB no aparelho
+// - Geração de link 100% autônomo com parâmetros limpos
 // ========================================================
 
 (function () {
@@ -32,8 +35,8 @@
   const btnTest = document.getElementById("btnTest");
   const toast = document.getElementById("toast");
 
-  let currentVideoBlob = null;
-  let currentFotoBlob = null;
+  let isUploadingVideo = false;
+  let isUploadingFoto = false;
 
   function showToast(msg) {
     if (!toast) return;
@@ -42,33 +45,54 @@
     setTimeout(() => toast.classList.remove("show"), 3500);
   }
 
-  // Upload file to cloud to get permanent direct URL
-  async function uploadToCloud(file, onProgress) {
-    const formData = new FormData();
-    formData.append("file", file);
-
+  // Upload to Litterbox or tmpfiles
+  async function uploadToCloud(file) {
+    // 1. Try Litterbox (Catbox) - direct raw file & CORS *
     try {
-      const response = await fetch("https://tmpfiles.org/api/v1/upload", {
+      const formData = new FormData();
+      formData.append("reqtype", "fileupload");
+      formData.append("time", "72h");
+      formData.append("fileToUpload", file);
+
+      const res = await fetch("https://litterbox.catbox.moe/resources/internals/api.php", {
         method: "POST",
         body: formData
       });
 
-      if (!response.ok) throw new Error("Erro no servidor de nuvem");
-      const json = await response.json();
-
-      if (json && json.data && json.data.url) {
-        // tmpfiles returns https://tmpfiles.org/123/file.mp4 -> direct link is https://tmpfiles.org/dl/123/file.mp4
-        const directUrl = json.data.url.replace("tmpfiles.org/", "tmpfiles.org/dl/");
-        return directUrl;
+      if (res.ok) {
+        const url = (await res.text()).trim();
+        if (url.startsWith("http")) {
+          return url;
+        }
       }
-      throw new Error("Resposta inválida da nuvem");
-    } catch (err) {
-      console.warn("Falha no upload para tmpfiles:", err);
-      return null;
+    } catch (e) {
+      console.warn("Litterbox falhou, tentando tmpfiles...", e);
     }
+
+    // 2. Fallback: tmpfiles.org
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const res = await fetch("https://tmpfiles.org/api/v1/upload", {
+        method: "POST",
+        body: formData
+      });
+
+      if (res.ok) {
+        const json = await res.json();
+        if (json && json.data && json.data.url) {
+          return json.data.url.replace("tmpfiles.org/", "tmpfiles.org/dl/");
+        }
+      }
+    } catch (err) {
+      console.warn("tmpfiles falhou:", err);
+    }
+
+    return null;
   }
 
-  // Save to IndexedDB
+  // IndexedDB Storage
   function saveToIndexedDB(key, data) {
     return new Promise((resolve) => {
       try {
@@ -100,26 +124,33 @@
       const file = e.target.files[0];
       if (!file) return;
 
-      currentVideoBlob = file;
+      isUploadingVideo = true;
+
       if (previewVideoWrap) {
         previewVideoWrap.style.display = "flex";
         if (previewVideoName) previewVideoName.textContent = file.name;
         if (previewVideoStatus) {
-          previewVideoStatus.textContent = "⏳ Enviando para a nuvem...";
+          previewVideoStatus.textContent = "⏳ Enviando vídeo para a nuvem...";
           previewVideoStatus.style.color = "#ffaa00";
         }
       }
 
       showToast("⏳ Enviando vídeo para a nuvem...");
 
+      // Save blob in IndexedDB immediately for instant local usage
+      await saveToIndexedDB("local_video_blob", file);
+
+      // Upload to public cloud
       const cloudUrl = await uploadToCloud(file);
+      isUploadingVideo = false;
+
       if (cloudUrl) {
         if (inputVideoUrl) inputVideoUrl.value = cloudUrl;
         if (previewVideoStatus) {
-          previewVideoStatus.textContent = "✓ Link em nuvem pronto e ativo!";
+          previewVideoStatus.textContent = "✓ Vídeo pronto na nuvem!";
           previewVideoStatus.style.color = "#10d070";
         }
-        showToast("✓ Vídeo salvo e link gerado com sucesso!");
+        showToast("✓ Vídeo salvo e pronto para gerar link!");
       } else {
         if (previewVideoStatus) {
           previewVideoStatus.textContent = "✓ Salvo no aparelho (IndexedDB)";
@@ -127,13 +158,6 @@
         }
         showToast("✓ Vídeo salvo localmente no seu aparelho!");
       }
-
-      // Also save file in local IndexedDB for immediate testing
-      const reader = new FileReader();
-      reader.onload = function (evt) {
-        saveToIndexedDB("local_video", evt.target.result);
-      };
-      reader.readAsDataURL(file);
     });
   }
 
@@ -143,8 +167,9 @@
       const file = e.target.files[0];
       if (!file) return;
 
-      currentFotoBlob = file;
+      isUploadingFoto = true;
       const localUrl = URL.createObjectURL(file);
+
       if (previewFotoThumb) previewFotoThumb.src = localUrl;
       if (previewFotoWrap) {
         previewFotoWrap.style.display = "flex";
@@ -155,33 +180,31 @@
         }
       }
 
+      // Save blob in IndexedDB
+      await saveToIndexedDB("local_foto_blob", file);
+
       const cloudUrl = await uploadToCloud(file);
+      isUploadingFoto = false;
+
       if (cloudUrl) {
         if (inputFotoUrl) inputFotoUrl.value = cloudUrl;
         if (previewFotoStatus) {
-          previewFotoStatus.textContent = "✓ Foto em nuvem pronta!";
+          previewFotoStatus.textContent = "✓ Foto salva na nuvem!";
           previewFotoStatus.style.color = "#10d070";
         }
         showToast("✓ Foto salva com sucesso!");
       } else {
         if (previewFotoStatus) {
-          previewFotoStatus.textContent = "✓ Salvo no aparelho";
+          previewFotoStatus.textContent = "✓ Salva no aparelho";
           previewFotoStatus.style.color = "#10d070";
         }
       }
-
-      const reader = new FileReader();
-      reader.onload = function (evt) {
-        saveToIndexedDB("local_foto", evt.target.result);
-      };
-      reader.readAsDataURL(file);
     });
   }
 
   // Remove Video
   if (btnRemoveVideo) {
     btnRemoveVideo.addEventListener("click", () => {
-      currentVideoBlob = null;
       if (inputFileVideo) inputFileVideo.value = "";
       if (inputVideoUrl) inputVideoUrl.value = "";
       if (previewVideoWrap) previewVideoWrap.style.display = "none";
@@ -191,7 +214,6 @@
   // Remove Foto
   if (btnRemoveFoto) {
     btnRemoveFoto.addEventListener("click", () => {
-      currentFotoBlob = null;
       if (inputFileFoto) inputFileFoto.value = "";
       if (inputFotoUrl) inputFotoUrl.value = "";
       if (previewFotoWrap) previewFotoWrap.style.display = "none";
@@ -201,7 +223,12 @@
   // Generate Link
   if (btnGenerate) {
     btnGenerate.addEventListener("click", async () => {
-      const nome = (inputNome && inputNome.value.trim()) || "Júlia ❤️";
+      if (isUploadingVideo || isUploadingFoto) {
+        showToast("⏳ Aguarde o upload terminar para gerar o link!");
+        return;
+      }
+
+      const nome = (inputNome && inputNome.value.trim()) || "Talita ❤️";
       let video = (inputVideoUrl && inputVideoUrl.value.trim()) || "";
       let foto = (inputFotoUrl && inputFotoUrl.value.trim()) || "";
       let telegram = (inputTelegram && inputTelegram.value.trim()) || "https://t.me/";
@@ -211,54 +238,48 @@
         telegram = "https://" + telegram;
       }
 
-      // If user uploaded file and it hasn't finished cloud upload or is local
-      if (!foto) {
-        foto = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80";
-      }
-      if (!video) {
-        video = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
-      }
+      const fallbackFoto = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80";
+      const fallbackVideo = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
 
       const payload = {
         nome: nome,
-        video: video,
-        foto: foto,
+        video: video || fallbackVideo,
+        foto: foto || fallbackFoto,
         telegram: telegram,
         duracao: tempo
       };
 
-      // Save locally to IndexedDB & LocalStorage
+      // Save locally
       await saveToIndexedDB("current_config", payload);
       try {
         localStorage.setItem("chamada_video_config", JSON.stringify(payload));
       } catch (e) {}
 
-      // Build Base URL
+      // Base URL
       let baseUrl = window.location.origin ? window.location.origin : "";
       if (!baseUrl.startsWith("http")) {
         baseUrl = ".";
       }
 
-      // Safe Base64 encoding
+      // Safe Base64
       let encodedData = "";
       try {
         const jsonStr = JSON.stringify(payload);
         encodedData = btoa(unescape(encodeURIComponent(jsonStr)));
       } catch (e) {}
 
-      // Build Clean URL
+      // Build Link with clean direct parameters
       let finalUrl = `${baseUrl}/?nome=${encodeURIComponent(nome)}&duracao=${tempo}&telegram=${encodeURIComponent(telegram)}`;
-      if (foto.startsWith("http")) {
+      if (foto && foto.startsWith("http")) {
         finalUrl += `&foto=${encodeURIComponent(foto)}`;
       }
-      if (video.startsWith("http")) {
+      if (video && video.startsWith("http")) {
         finalUrl += `&video=${encodeURIComponent(video)}`;
       }
       if (encodedData) {
         finalUrl += `&data=${encodeURIComponent(encodedData)}`;
       }
 
-      // Show Output Box
       if (outputBox && outputUrl) {
         outputUrl.value = finalUrl;
         outputBox.style.display = "block";
@@ -273,7 +294,7 @@
     });
   }
 
-  // Copy Link Button
+  // Copy Button
   if (btnCopy) {
     btnCopy.addEventListener("click", () => {
       if (!outputUrl) return;
@@ -294,7 +315,7 @@
     });
   }
 
-  // Load Saved Defaults
+  // Pre-load saved configs
   try {
     const saved = localStorage.getItem("chamada_video_config");
     if (saved) {

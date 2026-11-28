@@ -1,13 +1,16 @@
 // ========================================================
-// CHAMADA DE VÍDEO - CLIENT ENGINE (ROBUSTO & INDEPENDENTE)
-// Ultra-realista: tela chamando, som de toque, vídeo e botão Telegram
+// CHAMADA DE VÍDEO - CLIENT ENGINE (ULTRA-REALISTA & ROBUSTO)
+// - Câmera do cliente ativa em Picture-In-Picture (rosto do cliente)
+// - Vídeo da modelo em tela cheia com áudio
+// - Slider de arrastar para atender exclusivo
+// - Fallback automático anti-erro para foto e vídeo
 // ========================================================
 
 (function () {
   "use strict";
 
   const DEFAULT_CONFIG = {
-    nome: "Júlia ❤️",
+    nome: "Talita ❤️",
     foto: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80",
     video: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
     telegram: "https://t.me/",
@@ -32,6 +35,9 @@
   const elActiveTimer = document.getElementById("activeTimer");
   const elCallVideo = document.getElementById("callVideo");
 
+  const elSelfCameraVideo = document.getElementById("selfCameraVideo");
+  const elSelfPipPlaceholder = document.querySelector(".self-pip-placeholder");
+
   const elEndedThumb = document.getElementById("endedThumb");
   const elEndedName = document.getElementById("endedName");
   const elEndedDuration = document.getElementById("endedDuration");
@@ -42,8 +48,6 @@
   // Controls
   const elSliderTrack = document.getElementById("sliderTrack");
   const elSliderHandle = document.getElementById("sliderHandle");
-  const elBtnAcceptDirect = document.getElementById("btnAcceptDirect");
-  const elBtnDeclineDirect = document.getElementById("btnDeclineDirect");
   const elBtnHangup = document.getElementById("btnHangup");
   const elBtnToggleMic = document.getElementById("btnToggleMic");
   const elBtnToggleCam = document.getElementById("btnToggleCam");
@@ -54,6 +58,7 @@
   let timerInterval = null;
   let audioCtx = null;
   let ringInterval = null;
+  let userCameraStream = null;
 
   // Safe Base64 decode
   function safeBase64Decode(str) {
@@ -72,7 +77,7 @@
     }
   }
 
-  // Parse config from URL or IndexedDB/LocalStorage
+  // Load Config
   async function resolveConfig() {
     const params = new URLSearchParams(window.location.search);
     let fromUrl = {};
@@ -90,7 +95,7 @@
       }
     }
 
-    // 2. Check direct parameters (?nome=...&foto=...&video=...&telegram=...&tempo=...)
+    // 2. Direct query parameters
     if (params.has("nome")) fromUrl.nome = params.get("nome");
     if (params.has("foto")) fromUrl.foto = params.get("foto");
     if (params.has("video")) fromUrl.video = params.get("video");
@@ -98,21 +103,21 @@
     if (params.has("tempo")) fromUrl.duracao = parseInt(params.get("tempo"), 10) || 60;
     if (params.has("duracao")) fromUrl.duracao = parseInt(params.get("duracao"), 10) || 60;
 
-    // 3. If URL has specific custom data, use it
     if (fromUrl.nome || fromUrl.video || fromUrl.foto || fromUrl.telegram) {
       callConfig = Object.assign({}, DEFAULT_CONFIG, fromUrl);
       return callConfig;
     }
 
-    // 4. Otherwise, check IndexedDB or LocalStorage (for when the owner tests on their device)
+    // 3. Check IndexedDB fallback (when testing locally)
     try {
-      const localData = await loadFromIndexedDB();
+      const localData = await loadFromIndexedDB("current_config");
       if (localData && (localData.video || localData.foto || localData.nome)) {
         callConfig = Object.assign({}, DEFAULT_CONFIG, localData);
         return callConfig;
       }
     } catch (e) {}
 
+    // 4. LocalStorage
     try {
       const saved = localStorage.getItem("chamada_video_config");
       if (saved) {
@@ -125,8 +130,8 @@
     return callConfig;
   }
 
-  // IndexedDB Loader
-  function loadFromIndexedDB() {
+  // IndexedDB helper
+  function loadFromIndexedDB(key) {
     return new Promise((resolve) => {
       try {
         const req = indexedDB.open("ChamadaVideoDB", 1);
@@ -142,7 +147,7 @@
           try {
             const tx = db.transaction("mediaStore", "readonly");
             const store = tx.objectStore("mediaStore");
-            const getReq = store.get("current_config");
+            const getReq = store.get(key || "current_config");
             getReq.onsuccess = () => resolve(getReq.result || null);
             getReq.onerror = () => resolve(null);
           } catch (err) {
@@ -155,37 +160,62 @@
     });
   }
 
-  // Render UI
+  // Render UI with Anti-Broken Image Protection
   function renderUI() {
-    if (elBgBlur && callConfig.foto) {
-      elBgBlur.style.backgroundImage = `url("${callConfig.foto}")`;
+    const fotoSrc = callConfig.foto || DEFAULT_CONFIG.foto;
+    const nomeText = callConfig.nome || "Talita ❤️";
+
+    if (elBgBlur) {
+      elBgBlur.style.backgroundImage = `url("${fotoSrc}")`;
     }
 
-    if (elAvatarImg && callConfig.foto) elAvatarImg.src = callConfig.foto;
-    if (elActiveThumb && callConfig.foto) elActiveThumb.src = callConfig.foto;
-    if (elEndedThumb && callConfig.foto) elEndedThumb.src = callConfig.foto;
+    // Protect all image tags against broken icons
+    [elAvatarImg, elActiveThumb, elEndedThumb].forEach((img) => {
+      if (!img) return;
+      img.onerror = function () {
+        if (this.src !== DEFAULT_CONFIG.foto) {
+          this.src = DEFAULT_CONFIG.foto;
+        }
+      };
+      img.src = fotoSrc;
+    });
 
-    if (elCallerName && callConfig.nome) elCallerName.textContent = callConfig.nome;
-    if (elActiveName && callConfig.nome) elActiveName.textContent = callConfig.nome;
-    if (elEndedName && callConfig.nome) elEndedName.textContent = callConfig.nome;
+    if (elCallerName) elCallerName.textContent = nomeText;
+    if (elActiveName) elActiveName.textContent = nomeText;
+    if (elEndedName) elEndedName.textContent = nomeText;
 
     if (elEndedTitle && callConfig.tituloAgradecimento) elEndedTitle.textContent = callConfig.tituloAgradecimento;
     if (elEndedDesc && callConfig.mensagemPosChamada) elEndedDesc.textContent = callConfig.mensagemPosChamada;
+
     if (elBtnTelegram && callConfig.telegram) {
       let teleUrl = callConfig.telegram;
       if (!teleUrl.startsWith("http")) teleUrl = "https://" + teleUrl;
       elBtnTelegram.href = teleUrl;
     }
 
-    if (elCallVideo && callConfig.video) {
-      elCallVideo.src = callConfig.video;
-      elCallVideo.load();
+    if (elCallVideo) {
+      elCallVideo.onerror = async function () {
+        console.warn("Vídeo principal falhou. Tentando IndexedDB...");
+        const localBlob = await loadFromIndexedDB("local_video_blob");
+        if (localBlob) {
+          elCallVideo.src = URL.createObjectURL(localBlob);
+          elCallVideo.load();
+        } else if (elCallVideo.src !== DEFAULT_CONFIG.video) {
+          elCallVideo.src = DEFAULT_CONFIG.video;
+          elCallVideo.load();
+        }
+      };
+
+      if (callConfig.video) {
+        elCallVideo.src = callConfig.video;
+        elCallVideo.load();
+      }
     }
 
     startIncomingRingtone();
   }
 
-  // Realistic Web Audio Ringtone
+  // Realistic Ringtone
   function startIncomingRingtone() {
     function beep() {
       try {
@@ -262,6 +292,42 @@
     } catch (e) {}
   }
 
+  // Activate User Front Camera (Picture-In-Picture Realism)
+  async function startUserCamera() {
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: "user",
+            width: { ideal: 640 },
+            height: { ideal: 480 }
+          },
+          audio: false
+        });
+
+        userCameraStream = stream;
+        if (elSelfCameraVideo) {
+          elSelfCameraVideo.srcObject = stream;
+          elSelfCameraVideo.play().catch(() => {});
+          if (elSelfPipPlaceholder) {
+            elSelfPipPlaceholder.style.display = "none";
+          }
+        }
+      } catch (err) {
+        console.warn("Câmera frontal não autorizada ou indisponível:", err);
+      }
+    }
+  }
+
+  function stopUserCamera() {
+    if (userCameraStream) {
+      try {
+        userCameraStream.getTracks().forEach((track) => track.stop());
+      } catch (e) {}
+      userCameraStream = null;
+    }
+  }
+
   // Answer Call
   function answerCall() {
     if (isCallAnswered || isCallEnded) return;
@@ -271,6 +337,10 @@
     if (elScreenIncoming) elScreenIncoming.style.display = "none";
     if (elScreenActive) elScreenActive.style.display = "flex";
 
+    // Start client camera
+    startUserCamera();
+
+    // Play Model Video
     if (elCallVideo) {
       elCallVideo.muted = false;
       const p = elCallVideo.play();
@@ -290,13 +360,13 @@
   function showUnmuteToast() {
     const hint = document.createElement("div");
     hint.textContent = "🔊 Toque na tela para ativar o áudio";
-    hint.style.cssText = "position:absolute;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.8);color:#fff;padding:8px 16px;border-radius:20px;font-size:13px;z-index:40;cursor:pointer;";
+    hint.style.cssText = "position:absolute;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.85);color:#fff;padding:10px 20px;border-radius:24px;font-size:13px;font-weight:600;z-index:40;cursor:pointer;border:1px solid rgba(255,255,255,0.2);box-shadow:0 6px 20px rgba(0,0,0,0.5);";
     hint.onclick = function () {
       if (elCallVideo) elCallVideo.muted = false;
       hint.remove();
     };
     if (elScreenActive) elScreenActive.appendChild(hint);
-    setTimeout(() => { if (hint.parentNode) hint.remove(); }, 5000);
+    setTimeout(() => { if (hint.parentNode) hint.remove(); }, 6000);
   }
 
   // Timer
@@ -323,6 +393,7 @@
     if (timerInterval) clearInterval(timerInterval);
     stopIncomingRingtone();
     playEndTone();
+    stopUserCamera();
 
     if (elCallVideo) elCallVideo.pause();
 
@@ -345,7 +416,7 @@
     }
   }
 
-  // Slider Drag Logic
+  // Swipe to Answer Slider Logic
   function initSlider() {
     if (!elSliderTrack || !elSliderHandle) return;
 
@@ -374,7 +445,8 @@
 
       elSliderHandle.style.transform = `translateX(${currentX}px)`;
 
-      if (currentX >= maxDrag * 0.8) {
+      // If dragged 75% across, trigger answer
+      if (currentX >= maxDrag * 0.75) {
         isDragging = false;
         elSliderHandle.style.transform = `translateX(${maxDrag}px)`;
         answerCall();
@@ -401,8 +473,6 @@
 
   // Attach Events
   function attachEvents() {
-    if (elBtnAcceptDirect) elBtnAcceptDirect.addEventListener("click", answerCall);
-    if (elBtnDeclineDirect) elBtnDeclineDirect.addEventListener("click", endCall);
     if (elBtnHangup) elBtnHangup.addEventListener("click", endCall);
 
     if (elBtnToggleMic) {
@@ -414,6 +484,19 @@
     if (elBtnToggleCam) {
       elBtnToggleCam.addEventListener("click", function () {
         this.classList.toggle("muted");
+        if (userCameraStream) {
+          const track = userCameraStream.getVideoTracks()[0];
+          if (track) track.enabled = !track.enabled;
+        }
+      });
+    }
+
+    // Touch anywhere on active video to unmute if needed
+    if (elCallVideo) {
+      elCallVideo.addEventListener("click", () => {
+        if (elCallVideo.muted) {
+          elCallVideo.muted = false;
+        }
       });
     }
   }

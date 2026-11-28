@@ -188,30 +188,31 @@ body, html {
   60%, 100% { content: "..."; }
 }
 
-/* Incoming Bottom: Swipe to Answer & Decline */
+/* Incoming Bottom: Swipe to Answer (Apenas slider) */
 .incoming-bottom {
   width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 22px;
+  margin-bottom: 35px;
 }
 
 /* Slider Track (iOS / WhatsApp style swipe to answer) */
 .slider-container {
   position: relative;
   width: 100%;
-  max-width: 320px;
-  height: 64px;
-  background: rgba(255, 255, 255, 0.15);
-  backdrop-filter: blur(16px);
-  border-radius: 36px;
-  border: 1px solid var(--glass-border);
+  max-width: 330px;
+  height: 68px;
+  background: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border-radius: 40px;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
   display: flex;
   align-items: center;
   padding: 4px;
   overflow: hidden;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
 }
 
 .slider-text {
