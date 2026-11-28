@@ -685,31 +685,4 @@ body, html {
   color: rgba(255, 255, 255, 0.45);
 }
 
-/* Discreet Gear Icon for Admins */
-.admin-shortcut-btn {
-  position: absolute;
-  top: 14px;
-  right: 14px;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0.3;
-  transition: opacity 0.2s;
-  z-index: 50;
-  text-decoration: none;
-}
 
-.admin-shortcut-btn:hover {
-  opacity: 0.9;
-}
-
-.admin-shortcut-btn svg {
-  width: 16px;
-  height: 16px;
-  fill: #ffffff;
-}

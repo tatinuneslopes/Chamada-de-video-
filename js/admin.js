@@ -1,6 +1,5 @@
 // ========================================================
-// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC
-// Allows multiple users/models to generate unique links
+// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC (ROBUSTO)
 // ========================================================
 
 (function () {
@@ -17,11 +16,13 @@
 
   const previewVideoWrap = document.getElementById("previewVideoWrap");
   const previewVideoName = document.getElementById("previewVideoName");
+  const previewVideoStatus = document.getElementById("previewVideoStatus");
   const btnRemoveVideo = document.getElementById("btnRemoveVideo");
 
   const previewFotoWrap = document.getElementById("previewFotoWrap");
   const previewFotoThumb = document.getElementById("previewFotoThumb");
   const previewFotoName = document.getElementById("previewFotoName");
+  const previewFotoStatus = document.getElementById("previewFotoStatus");
   const btnRemoveFoto = document.getElementById("btnRemoveFoto");
 
   const btnGenerate = document.getElementById("btnGenerate");
@@ -31,58 +32,147 @@
   const btnTest = document.getElementById("btnTest");
   const toast = document.getElementById("toast");
 
-  let currentVideoData = "";
-  let currentFotoData = "";
+  let currentVideoBlob = null;
+  let currentFotoBlob = null;
 
-  // Show Toast
   function showToast(msg) {
     if (!toast) return;
     toast.textContent = msg;
     toast.classList.add("show");
-    setTimeout(() => toast.classList.remove("show"), 3000);
+    setTimeout(() => toast.classList.remove("show"), 3500);
   }
 
-  // Handle Video File Upload
+  // Upload file to cloud to get permanent direct URL
+  async function uploadToCloud(file, onProgress) {
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const response = await fetch("https://tmpfiles.org/api/v1/upload", {
+        method: "POST",
+        body: formData
+      });
+
+      if (!response.ok) throw new Error("Erro no servidor de nuvem");
+      const json = await response.json();
+
+      if (json && json.data && json.data.url) {
+        // tmpfiles returns https://tmpfiles.org/123/file.mp4 -> direct link is https://tmpfiles.org/dl/123/file.mp4
+        const directUrl = json.data.url.replace("tmpfiles.org/", "tmpfiles.org/dl/");
+        return directUrl;
+      }
+      throw new Error("Resposta inválida da nuvem");
+    } catch (err) {
+      console.warn("Falha no upload para tmpfiles:", err);
+      return null;
+    }
+  }
+
+  // Save to IndexedDB
+  function saveToIndexedDB(key, data) {
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open("ChamadaVideoDB", 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains("mediaStore")) {
+            db.createObjectStore("mediaStore");
+          }
+        };
+        req.onsuccess = (e) => {
+          const db = e.target.result;
+          const tx = db.transaction("mediaStore", "readwrite");
+          const store = tx.objectStore("mediaStore");
+          store.put(data, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        };
+        req.onerror = () => resolve(false);
+      } catch (e) {
+        resolve(false);
+      }
+    });
+  }
+
+  // Handle Video Upload
   if (inputFileVideo) {
-    inputFileVideo.addEventListener("change", function (e) {
+    inputFileVideo.addEventListener("change", async function (e) {
       const file = e.target.files[0];
       if (!file) return;
 
-      // Check size (warn if > 25MB for browser memory)
-      if (file.size > 25 * 1024 * 1024) {
-        showToast("⚠️ Arquivo grande. Recomendado vídeo curto de até 20MB.");
+      currentVideoBlob = file;
+      if (previewVideoWrap) {
+        previewVideoWrap.style.display = "flex";
+        if (previewVideoName) previewVideoName.textContent = file.name;
+        if (previewVideoStatus) {
+          previewVideoStatus.textContent = "⏳ Enviando para a nuvem...";
+          previewVideoStatus.style.color = "#ffaa00";
+        }
       }
 
+      showToast("⏳ Enviando vídeo para a nuvem...");
+
+      const cloudUrl = await uploadToCloud(file);
+      if (cloudUrl) {
+        if (inputVideoUrl) inputVideoUrl.value = cloudUrl;
+        if (previewVideoStatus) {
+          previewVideoStatus.textContent = "✓ Link em nuvem pronto e ativo!";
+          previewVideoStatus.style.color = "#10d070";
+        }
+        showToast("✓ Vídeo salvo e link gerado com sucesso!");
+      } else {
+        if (previewVideoStatus) {
+          previewVideoStatus.textContent = "✓ Salvo no aparelho (IndexedDB)";
+          previewVideoStatus.style.color = "#10d070";
+        }
+        showToast("✓ Vídeo salvo localmente no seu aparelho!");
+      }
+
+      // Also save file in local IndexedDB for immediate testing
       const reader = new FileReader();
       reader.onload = function (evt) {
-        currentVideoData = evt.target.result;
-        if (inputVideoUrl) inputVideoUrl.value = "";
-        if (previewVideoWrap) {
-          previewVideoWrap.style.display = "flex";
-          previewVideoName.textContent = file.name;
-        }
-        showToast("✓ Vídeo carregado com sucesso!");
+        saveToIndexedDB("local_video", evt.target.result);
       };
       reader.readAsDataURL(file);
     });
   }
 
-  // Handle Photo File Upload
+  // Handle Photo Upload
   if (inputFileFoto) {
-    inputFileFoto.addEventListener("change", function (e) {
+    inputFileFoto.addEventListener("change", async function (e) {
       const file = e.target.files[0];
       if (!file) return;
 
+      currentFotoBlob = file;
+      const localUrl = URL.createObjectURL(file);
+      if (previewFotoThumb) previewFotoThumb.src = localUrl;
+      if (previewFotoWrap) {
+        previewFotoWrap.style.display = "flex";
+        if (previewFotoName) previewFotoName.textContent = file.name;
+        if (previewFotoStatus) {
+          previewFotoStatus.textContent = "⏳ Enviando foto...";
+          previewFotoStatus.style.color = "#ffaa00";
+        }
+      }
+
+      const cloudUrl = await uploadToCloud(file);
+      if (cloudUrl) {
+        if (inputFotoUrl) inputFotoUrl.value = cloudUrl;
+        if (previewFotoStatus) {
+          previewFotoStatus.textContent = "✓ Foto em nuvem pronta!";
+          previewFotoStatus.style.color = "#10d070";
+        }
+        showToast("✓ Foto salva com sucesso!");
+      } else {
+        if (previewFotoStatus) {
+          previewFotoStatus.textContent = "✓ Salvo no aparelho";
+          previewFotoStatus.style.color = "#10d070";
+        }
+      }
+
       const reader = new FileReader();
       reader.onload = function (evt) {
-        currentFotoData = evt.target.result;
-        if (inputFotoUrl) inputFotoUrl.value = "";
-        if (previewFotoWrap) {
-          previewFotoWrap.style.display = "flex";
-          previewFotoThumb.src = currentFotoData;
-          previewFotoName.textContent = file.name;
-        }
-        showToast("✓ Foto carregada!");
+        saveToIndexedDB("local_foto", evt.target.result);
       };
       reader.readAsDataURL(file);
     });
@@ -91,8 +181,9 @@
   // Remove Video
   if (btnRemoveVideo) {
     btnRemoveVideo.addEventListener("click", () => {
-      currentVideoData = "";
+      currentVideoBlob = null;
       if (inputFileVideo) inputFileVideo.value = "";
+      if (inputVideoUrl) inputVideoUrl.value = "";
       if (previewVideoWrap) previewVideoWrap.style.display = "none";
     });
   }
@@ -100,31 +191,32 @@
   // Remove Foto
   if (btnRemoveFoto) {
     btnRemoveFoto.addEventListener("click", () => {
-      currentFotoData = "";
+      currentFotoBlob = null;
       if (inputFileFoto) inputFileFoto.value = "";
+      if (inputFotoUrl) inputFotoUrl.value = "";
       if (previewFotoWrap) previewFotoWrap.style.display = "none";
     });
   }
 
   // Generate Link
   if (btnGenerate) {
-    btnGenerate.addEventListener("click", () => {
+    btnGenerate.addEventListener("click", async () => {
       const nome = (inputNome && inputNome.value.trim()) || "Júlia ❤️";
-      let video = currentVideoData || (inputVideoUrl && inputVideoUrl.value.trim());
-      let foto = currentFotoData || (inputFotoUrl && inputFotoUrl.value.trim());
+      let video = (inputVideoUrl && inputVideoUrl.value.trim()) || "";
+      let foto = (inputFotoUrl && inputFotoUrl.value.trim()) || "";
       let telegram = (inputTelegram && inputTelegram.value.trim()) || "https://t.me/";
       const tempo = (inputTempo && parseInt(inputTempo.value, 10)) || 60;
 
-      // Fallbacks if empty
+      if (!telegram.startsWith("http")) {
+        telegram = "https://" + telegram;
+      }
+
+      // If user uploaded file and it hasn't finished cloud upload or is local
       if (!foto) {
         foto = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80";
       }
       if (!video) {
         video = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
-      }
-
-      if (!telegram.startsWith("http")) {
-        telegram = "https://" + telegram;
       }
 
       const payload = {
@@ -135,34 +227,38 @@
         duracao: tempo
       };
 
-      // Save locally as machine defaults
+      // Save locally to IndexedDB & LocalStorage
+      await saveToIndexedDB("current_config", payload);
       try {
         localStorage.setItem("chamada_video_config", JSON.stringify(payload));
       } catch (e) {}
 
-      // Build Link
-      let finalUrl = window.location.origin ? window.location.origin + "/" : "";
-      if (!finalUrl.startsWith("http")) {
-        finalUrl = "./index.html";
+      // Build Base URL
+      let baseUrl = window.location.origin ? window.location.origin : "";
+      if (!baseUrl.startsWith("http")) {
+        baseUrl = ".";
       }
 
-      // If data is URL strings, encode nicely in Base64
-      if (video.startsWith("http") && foto.startsWith("http")) {
+      // Safe Base64 encoding
+      let encodedData = "";
+      try {
         const jsonStr = JSON.stringify(payload);
-        const encoded = btoa(unescape(encodeURIComponent(jsonStr)));
-        finalUrl += `?data=${encoded}`;
-      } else {
-        // Direct query string if needed
-        const urlParams = new URLSearchParams();
-        urlParams.set("nome", nome);
-        if (foto.startsWith("http")) urlParams.set("foto", foto);
-        if (video.startsWith("http")) urlParams.set("video", video);
-        urlParams.set("telegram", telegram);
-        urlParams.set("tempo", tempo);
-        finalUrl += `?${urlParams.toString()}`;
+        encodedData = btoa(unescape(encodeURIComponent(jsonStr)));
+      } catch (e) {}
+
+      // Build Clean URL
+      let finalUrl = `${baseUrl}/?nome=${encodeURIComponent(nome)}&duracao=${tempo}&telegram=${encodeURIComponent(telegram)}`;
+      if (foto.startsWith("http")) {
+        finalUrl += `&foto=${encodeURIComponent(foto)}`;
+      }
+      if (video.startsWith("http")) {
+        finalUrl += `&video=${encodeURIComponent(video)}`;
+      }
+      if (encodedData) {
+        finalUrl += `&data=${encodeURIComponent(encodedData)}`;
       }
 
-      // Display Output Box
+      // Show Output Box
       if (outputBox && outputUrl) {
         outputUrl.value = finalUrl;
         outputBox.style.display = "block";
@@ -198,7 +294,7 @@
     });
   }
 
-  // Load Saved Defaults on Page Load
+  // Load Saved Defaults
   try {
     const saved = localStorage.getItem("chamada_video_config");
     if (saved) {

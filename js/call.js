@@ -1,58 +1,22 @@
 // ========================================================
-// CHAMADA DE VÍDEO - CLIENT ENGINE
-// Handles incoming call, slider answer, 60s video timer and Telegram redirect
+// CHAMADA DE VÍDEO - CLIENT ENGINE (ROBUSTO & INDEPENDENTE)
+// Ultra-realista: tela chamando, som de toque, vídeo e botão Telegram
 // ========================================================
 
 (function () {
   "use strict";
 
-  // Default Fallback Config
   const DEFAULT_CONFIG = {
     nome: "Júlia ❤️",
     foto: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80",
     video: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
     telegram: "https://t.me/",
-    duracao: 60, // 60 seconds (1 minute)
+    duracao: 60,
     tituloAgradecimento: "Gostou da chamada exclusiva?",
     mensagemPosChamada: "Minha chamada foi finalizada, mas eu estou te esperando agora no Telegram para continuarmos conversando no privado!"
   };
 
-  // Parse Parameters from URL
-  function loadCallConfig() {
-    const params = new URLSearchParams(window.location.search);
-
-    // 1. Check if encoded Base64 config is present (?data=...)
-    if (params.has("data")) {
-      try {
-        const decoded = decodeURIComponent(escape(atob(params.get("data"))));
-        const parsed = JSON.parse(decoded);
-        return Object.assign({}, DEFAULT_CONFIG, parsed);
-      } catch (e) {
-        console.warn("Erro ao decodificar parâmetro data:", e);
-      }
-    }
-
-    // 2. Check direct individual query parameters
-    let custom = {};
-    if (params.has("nome")) custom.nome = params.get("nome");
-    if (params.has("foto")) custom.foto = params.get("foto");
-    if (params.has("video")) custom.video = params.get("video");
-    if (params.has("telegram")) custom.telegram = params.get("telegram");
-    if (params.has("tempo")) custom.duracao = parseInt(params.get("tempo"), 10) || 60;
-
-    // 3. Check localStorage for last saved local admin config
-    try {
-      const localSaved = localStorage.getItem("chamada_video_config");
-      if (localSaved) {
-        const parsedLocal = JSON.parse(localSaved);
-        return Object.assign({}, DEFAULT_CONFIG, parsedLocal, custom);
-      }
-    } catch (e) {}
-
-    return Object.assign({}, DEFAULT_CONFIG, custom);
-  }
-
-  const callConfig = loadCallConfig();
+  let callConfig = Object.assign({}, DEFAULT_CONFIG);
 
   // DOM Elements
   const elBgBlur = document.getElementById("callBgBlur");
@@ -75,7 +39,7 @@
   const elEndedDesc = document.getElementById("endedDesc");
   const elBtnTelegram = document.getElementById("btnTelegram");
 
-  // Slider Elements
+  // Controls
   const elSliderTrack = document.getElementById("sliderTrack");
   const elSliderHandle = document.getElementById("sliderHandle");
   const elBtnAcceptDirect = document.getElementById("btnAcceptDirect");
@@ -91,27 +55,128 @@
   let audioCtx = null;
   let ringInterval = null;
 
-  // Initialize UI with Config
-  function initUI() {
-    // Model Photos
-    if (elBgBlur) elBgBlur.style.backgroundImage = `url("${callConfig.foto}")`;
-    if (elAvatarImg) elAvatarImg.src = callConfig.foto;
-    if (elActiveThumb) elActiveThumb.src = callConfig.foto;
-    if (elEndedThumb) elEndedThumb.src = callConfig.foto;
+  // Safe Base64 decode
+  function safeBase64Decode(str) {
+    try {
+      let base64 = str.replace(/-/g, "+").replace(/_/g, "/");
+      while (base64.length % 4) {
+        base64 += "=";
+      }
+      return decodeURIComponent(escape(window.atob(base64)));
+    } catch (e) {
+      try {
+        return window.atob(str);
+      } catch (err) {
+        return null;
+      }
+    }
+  }
 
-    // Names
-    if (elCallerName) elCallerName.textContent = callConfig.nome;
-    if (elActiveName) elActiveName.textContent = callConfig.nome;
-    if (elEndedName) elEndedName.textContent = callConfig.nome;
+  // Parse config from URL or IndexedDB/LocalStorage
+  async function resolveConfig() {
+    const params = new URLSearchParams(window.location.search);
+    let fromUrl = {};
 
-    // Text & Telegram CTA
+    // 1. Check ?data= parameter
+    if (params.has("data")) {
+      const decodedStr = safeBase64Decode(params.get("data"));
+      if (decodedStr) {
+        try {
+          const parsed = JSON.parse(decodedStr);
+          Object.assign(fromUrl, parsed);
+        } catch (e) {
+          console.warn("Falha no JSON do parâmetro data:", e);
+        }
+      }
+    }
+
+    // 2. Check direct parameters (?nome=...&foto=...&video=...&telegram=...&tempo=...)
+    if (params.has("nome")) fromUrl.nome = params.get("nome");
+    if (params.has("foto")) fromUrl.foto = params.get("foto");
+    if (params.has("video")) fromUrl.video = params.get("video");
+    if (params.has("telegram")) fromUrl.telegram = params.get("telegram");
+    if (params.has("tempo")) fromUrl.duracao = parseInt(params.get("tempo"), 10) || 60;
+    if (params.has("duracao")) fromUrl.duracao = parseInt(params.get("duracao"), 10) || 60;
+
+    // 3. If URL has specific custom data, use it
+    if (fromUrl.nome || fromUrl.video || fromUrl.foto || fromUrl.telegram) {
+      callConfig = Object.assign({}, DEFAULT_CONFIG, fromUrl);
+      return callConfig;
+    }
+
+    // 4. Otherwise, check IndexedDB or LocalStorage (for when the owner tests on their device)
+    try {
+      const localData = await loadFromIndexedDB();
+      if (localData && (localData.video || localData.foto || localData.nome)) {
+        callConfig = Object.assign({}, DEFAULT_CONFIG, localData);
+        return callConfig;
+      }
+    } catch (e) {}
+
+    try {
+      const saved = localStorage.getItem("chamada_video_config");
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        callConfig = Object.assign({}, DEFAULT_CONFIG, parsed);
+        return callConfig;
+      }
+    } catch (e) {}
+
+    return callConfig;
+  }
+
+  // IndexedDB Loader
+  function loadFromIndexedDB() {
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open("ChamadaVideoDB", 1);
+        req.onerror = () => resolve(null);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains("mediaStore")) {
+            db.createObjectStore("mediaStore");
+          }
+        };
+        req.onsuccess = (e) => {
+          const db = e.target.result;
+          try {
+            const tx = db.transaction("mediaStore", "readonly");
+            const store = tx.objectStore("mediaStore");
+            const getReq = store.get("current_config");
+            getReq.onsuccess = () => resolve(getReq.result || null);
+            getReq.onerror = () => resolve(null);
+          } catch (err) {
+            resolve(null);
+          }
+        };
+      } catch (err) {
+        resolve(null);
+      }
+    });
+  }
+
+  // Render UI
+  function renderUI() {
+    if (elBgBlur && callConfig.foto) {
+      elBgBlur.style.backgroundImage = `url("${callConfig.foto}")`;
+    }
+
+    if (elAvatarImg && callConfig.foto) elAvatarImg.src = callConfig.foto;
+    if (elActiveThumb && callConfig.foto) elActiveThumb.src = callConfig.foto;
+    if (elEndedThumb && callConfig.foto) elEndedThumb.src = callConfig.foto;
+
+    if (elCallerName && callConfig.nome) elCallerName.textContent = callConfig.nome;
+    if (elActiveName && callConfig.nome) elActiveName.textContent = callConfig.nome;
+    if (elEndedName && callConfig.nome) elEndedName.textContent = callConfig.nome;
+
     if (elEndedTitle && callConfig.tituloAgradecimento) elEndedTitle.textContent = callConfig.tituloAgradecimento;
     if (elEndedDesc && callConfig.mensagemPosChamada) elEndedDesc.textContent = callConfig.mensagemPosChamada;
     if (elBtnTelegram && callConfig.telegram) {
-      elBtnTelegram.href = callConfig.telegram;
+      let teleUrl = callConfig.telegram;
+      if (!teleUrl.startsWith("http")) teleUrl = "https://" + teleUrl;
+      elBtnTelegram.href = teleUrl;
     }
 
-    // Video Source
     if (elCallVideo && callConfig.video) {
       elCallVideo.src = callConfig.video;
       elCallVideo.load();
@@ -120,11 +185,9 @@
     startIncomingRingtone();
   }
 
-  // ========================================================
-  // REALISTIC RINGTONE VIA WEB AUDIO API (Zero external assets needed)
-  // ========================================================
+  // Realistic Web Audio Ringtone
   function startIncomingRingtone() {
-    function playBeepTone() {
+    function beep() {
       try {
         const AudioContext = window.AudioContext || window.webkitAudioContext;
         if (!AudioContext) return;
@@ -137,8 +200,8 @@
 
         osc1.type = "sine";
         osc2.type = "sine";
-        osc1.frequency.setValueAtTime(440, audioCtx.currentTime); // 440Hz
-        osc2.frequency.setValueAtTime(480, audioCtx.currentTime); // 480Hz
+        osc1.frequency.setValueAtTime(440, audioCtx.currentTime);
+        osc2.frequency.setValueAtTime(480, audioCtx.currentTime);
 
         gain.gain.setValueAtTime(0, audioCtx.currentTime);
         gain.gain.linearRampToValueAtTime(0.2, audioCtx.currentTime + 0.1);
@@ -156,17 +219,15 @@
       } catch (e) {}
     }
 
-    // Play every 2.8s
-    playBeepTone();
+    beep();
     ringInterval = setInterval(() => {
       if (!isCallAnswered && !isCallEnded) {
-        playBeepTone();
+        beep();
       } else {
         clearInterval(ringInterval);
       }
     }, 2800);
 
-    // Resume Audio on first touch/click
     window.addEventListener("touchstart", function resumeAudio() {
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
       window.removeEventListener("touchstart", resumeAudio);
@@ -181,7 +242,6 @@
     }
   }
 
-  // Play End Tone
   function playEndTone() {
     try {
       const AudioContext = window.AudioContext || window.webkitAudioContext;
@@ -202,47 +262,36 @@
     } catch (e) {}
   }
 
-  // ========================================================
-  // ANSWER CALL LOGIC
-  // ========================================================
+  // Answer Call
   function answerCall() {
     if (isCallAnswered || isCallEnded) return;
     isCallAnswered = true;
     stopIncomingRingtone();
 
-    // Transition Screens
     if (elScreenIncoming) elScreenIncoming.style.display = "none";
-    if (elScreenActive) {
-      elScreenActive.style.display = "flex";
-    }
+    if (elScreenActive) elScreenActive.style.display = "flex";
 
-    // Start Video
     if (elCallVideo) {
       elCallVideo.muted = false;
-      const playPromise = elCallVideo.play();
-      if (playPromise !== undefined) {
-        playPromise.catch(() => {
-          // Fallback if browser requires user interaction for sound
+      const p = elCallVideo.play();
+      if (p !== undefined) {
+        p.catch(() => {
           elCallVideo.muted = true;
           elCallVideo.play();
-          showVideoTapUnmuteHint();
+          showUnmuteToast();
         });
       }
     }
 
-    // Attempt Front Camera PIP (Picture-In-Picture)
-    initSelfCamera();
-
-    // Start 60s Call Timer
     callStartTime = Date.now();
     startCallTimer();
   }
 
-  function showVideoTapUnmuteHint() {
+  function showUnmuteToast() {
     const hint = document.createElement("div");
     hint.textContent = "🔊 Toque na tela para ativar o áudio";
-    hint.style.cssText = "position:absolute;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.75);color:#fff;padding:8px 16px;border-radius:20px;font-size:13px;z-index:40;cursor:pointer;";
-    hint.onclick = function() {
+    hint.style.cssText = "position:absolute;bottom:100px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,0.8);color:#fff;padding:8px 16px;border-radius:20px;font-size:13px;z-index:40;cursor:pointer;";
+    hint.onclick = function () {
       if (elCallVideo) elCallVideo.muted = false;
       hint.remove();
     };
@@ -250,7 +299,7 @@
     setTimeout(() => { if (hint.parentNode) hint.remove(); }, 5000);
   }
 
-  // Timer logic
+  // Timer
   function startCallTimer() {
     const targetSeconds = callConfig.duracao || 60;
 
@@ -261,16 +310,13 @@
 
       if (elActiveTimer) elActiveTimer.textContent = `${mins}:${secs}`;
 
-      // Check if time reached cutoff limit (60s default)
       if (elapsed >= targetSeconds) {
         endCall();
       }
     }, 1000);
   }
 
-  // ========================================================
-  // END CALL LOGIC
-  // ========================================================
+  // End Call
   function endCall() {
     if (isCallEnded) return;
     isCallEnded = true;
@@ -278,12 +324,8 @@
     stopIncomingRingtone();
     playEndTone();
 
-    // Stop and pause video
-    if (elCallVideo) {
-      elCallVideo.pause();
-    }
+    if (elCallVideo) elCallVideo.pause();
 
-    // Calculate final duration string
     const elapsed = Math.min(
       Math.floor((Date.now() - callStartTime) / 1000),
       callConfig.duracao || 60
@@ -294,43 +336,16 @@
       elEndedDuration.textContent = `Duração da chamada: ${mins}:${secs}`;
     }
 
-    // Switch to Ended Screen with smooth fade
     if (elScreenActive) elScreenActive.style.display = "none";
     if (elScreenIncoming) elScreenIncoming.style.display = "none";
-    if (elScreenEnded) {
-      elScreenEnded.style.display = "flex";
-    }
+    if (elScreenEnded) elScreenEnded.style.display = "flex";
 
-    // Vibrate device if supported
     if ("vibrate" in navigator) {
       try { navigator.vibrate([150, 100, 150]); } catch (e) {}
     }
   }
 
-  // ========================================================
-  // PIP SELF CAMERA SIMULATION / WEBCAM
-  // ========================================================
-  function initSelfCamera() {
-    const videoSelf = document.getElementById("selfCameraVideo");
-    if (!videoSelf) return;
-
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false })
-        .then(stream => {
-          videoSelf.srcObject = stream;
-          videoSelf.play();
-          const placeholder = document.querySelector(".self-pip-placeholder");
-          if (placeholder) placeholder.style.display = "none";
-        })
-        .catch(() => {
-          // Camera permission denied or unsupported; keep realistic simulated PIP placeholder
-        });
-    }
-  }
-
-  // ========================================================
-  // SLIDER INTERACTION (SWIPE TO ANSWER)
-  // ========================================================
+  // Slider Drag Logic
   function initSlider() {
     if (!elSliderTrack || !elSliderHandle) return;
 
@@ -359,7 +374,6 @@
 
       elSliderHandle.style.transform = `translateX(${currentX}px)`;
 
-      // If dragged 80% of track, answer call!
       if (currentX >= maxDrag * 0.8) {
         isDragging = false;
         elSliderHandle.style.transform = `translateX(${maxDrag}px)`;
@@ -376,24 +390,19 @@
       }
     }
 
-    // Touch Events
     elSliderHandle.addEventListener("touchstart", onStart, { passive: true });
     window.addEventListener("touchmove", onMove, { passive: true });
     window.addEventListener("touchend", onEnd);
 
-    // Mouse Events
     elSliderHandle.addEventListener("mousedown", onStart);
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onEnd);
   }
 
-  // Event Listeners
+  // Attach Events
   function attachEvents() {
-    // Direct Accept / Decline Buttons
     if (elBtnAcceptDirect) elBtnAcceptDirect.addEventListener("click", answerCall);
     if (elBtnDeclineDirect) elBtnDeclineDirect.addEventListener("click", endCall);
-
-    // Active Call Bottom Bar
     if (elBtnHangup) elBtnHangup.addEventListener("click", endCall);
 
     if (elBtnToggleMic) {
@@ -407,30 +416,11 @@
         this.classList.toggle("muted");
       });
     }
-
-    // Secret Admin Access via Triple Tap on Avatar or Top Area
-    let tapCount = 0;
-    let lastTap = 0;
-    const triggerEl = document.querySelector(".incoming-top");
-    if (triggerEl) {
-      triggerEl.addEventListener("click", () => {
-        const now = Date.now();
-        if (now - lastTap < 400) {
-          tapCount++;
-          if (tapCount >= 3) {
-            window.location.href = "admin.html";
-          }
-        } else {
-          tapCount = 1;
-        }
-        lastTap = now;
-      });
-    }
   }
 
-  // Start on DOM ready
-  document.addEventListener("DOMContentLoaded", () => {
-    initUI();
+  document.addEventListener("DOMContentLoaded", async () => {
+    await resolveConfig();
+    renderUI();
     initSlider();
     attachEvents();
   });
