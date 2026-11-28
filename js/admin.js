@@ -1,7 +1,8 @@
 // ========================================================
 // CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC (ROBUSTO & MULTIUSUÁRIO)
-// Suporte a qualquer duração (segundos, minutos, horas, mesmo tempo do vídeo)
-// Upload seguro na nuvem com preview de vídeo direto
+// - Upload seguro e compressão automática de fotos
+// - Preview de vídeo ao vivo
+// - Armazenamento no IndexedDB para testes imediatos
 // ========================================================
 
 (function () {
@@ -39,6 +40,7 @@
 
   let isUploadingVideo = false;
   let isUploadingFoto = false;
+  let localCompressedFotoBase64 = "";
 
   function showToast(msg) {
     if (!toast) return;
@@ -47,7 +49,7 @@
     setTimeout(() => toast.classList.remove("show"), 3500);
   }
 
-  // Update Duration Explanation Hint
+  // Duration hint update
   function updateDurationHint() {
     if (!tempoCalculadoHint || !inputTempo || !inputTempoUnidade) return;
 
@@ -56,7 +58,7 @@
 
     if (unidade === "auto") {
       inputTempo.style.display = "none";
-      tempoCalculadoHint.textContent = "✓ A chamada durará exatamente o tempo do vídeo (finaliza quando o vídeo acabar)";
+      tempoCalculadoHint.textContent = "✓ A chamada durará exatamente o tempo do vídeo (encerra quando o vídeo acabar)";
       tempoCalculadoHint.style.color = "#10d070";
       return;
     }
@@ -92,7 +94,7 @@
   if (inputTempoUnidade) inputTempoUnidade.addEventListener("change", updateDurationHint);
 
   // Upload to Litterbox or tmpfiles
-  async function uploadToCloud(file, onProgress) {
+  async function uploadToCloud(file) {
     // 1. Try Litterbox
     try {
       const formData = new FormData();
@@ -112,7 +114,7 @@
         }
       }
     } catch (e) {
-      console.warn("Litterbox indisponível, tentando tmpfiles...", e);
+      console.warn("Litterbox indisponível:", e);
     }
 
     // 2. Fallback: tmpfiles.org
@@ -136,6 +138,42 @@
     }
 
     return null;
+  }
+
+  // Compress Photo in Canvas (under 40KB for instant loading)
+  function compressImage(file) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = function (e) {
+        const img = new Image();
+        img.onload = function () {
+          const canvas = document.createElement("canvas");
+          let width = img.width;
+          let height = img.height;
+          const maxDim = 480;
+
+          if (width > height && width > maxDim) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else if (height > maxDim) {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, width, height);
+
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.75);
+          resolve(dataUrl);
+        };
+        img.onerror = () => resolve(e.target.result);
+        img.src = e.target.result;
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
   }
 
   // Save to IndexedDB
@@ -171,19 +209,13 @@
       if (!file) return;
 
       isUploadingVideo = true;
-      if (btnGenerate) {
-        btnGenerate.disabled = true;
-        btnGenerate.style.opacity = "0.6";
-        btnGenerate.innerHTML = `<span>⏳ Enviando vídeo para a nuvem...</span>`;
-      }
-
       const localBlobUrl = URL.createObjectURL(file);
 
       if (previewVideoWrap) {
         previewVideoWrap.style.display = "flex";
         if (previewVideoName) previewVideoName.textContent = file.name;
         if (previewVideoStatus) {
-          previewVideoStatus.textContent = "⏳ Enviando vídeo para a nuvem, aguarde...";
+          previewVideoStatus.textContent = "⏳ Enviando vídeo para a nuvem... Por favor aguarde!";
           previewVideoStatus.style.color = "#ffaa00";
         }
       }
@@ -194,12 +226,12 @@
         previewVideoPlayer.load();
       }
 
-      showToast("⏳ Enviando vídeo para a nuvem... Por favor aguarde!");
+      showToast("⏳ Enviando vídeo para a nuvem... Aguarde!");
 
       // Save blob locally in IndexedDB immediately
       await saveToIndexedDB("local_video_blob", file);
 
-      // Upload to Cloud
+      // Cloud Upload
       const cloudUrl = await uploadToCloud(file);
       isUploadingVideo = false;
 
@@ -215,13 +247,7 @@
           previewVideoStatus.textContent = "✓ Salvo no aparelho (IndexedDB)";
           previewVideoStatus.style.color = "#10d070";
         }
-        showToast("✓ Salvo no seu aparelho com sucesso!");
-      }
-
-      if (btnGenerate) {
-        btnGenerate.disabled = false;
-        btnGenerate.style.opacity = "1";
-        btnGenerate.innerHTML = `<svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11l-4 4z"/></svg><span>GERAR LINK DA CHAMADA</span>`;
+        showToast("✓ Salvo no seu aparelho!");
       }
     });
   }
@@ -240,10 +266,13 @@
         previewFotoWrap.style.display = "flex";
         if (previewFotoName) previewFotoName.textContent = file.name;
         if (previewFotoStatus) {
-          previewFotoStatus.textContent = "⏳ Enviando foto...";
+          previewFotoStatus.textContent = "⏳ Processando foto...";
           previewFotoStatus.style.color = "#ffaa00";
         }
       }
+
+      // Fast compression
+      localCompressedFotoBase64 = await compressImage(file);
 
       // Save blob locally
       await saveToIndexedDB("local_foto_blob", file);
@@ -259,8 +288,11 @@
         }
         showToast("✓ Foto salva com sucesso!");
       } else {
+        if (inputFotoUrl && localCompressedFotoBase64) {
+          inputFotoUrl.value = localCompressedFotoBase64;
+        }
         if (previewFotoStatus) {
-          previewFotoStatus.textContent = "✓ Salva no aparelho";
+          previewFotoStatus.textContent = "✓ Foto pronta!";
           previewFotoStatus.style.color = "#10d070";
         }
       }
@@ -286,6 +318,7 @@
     btnRemoveFoto.addEventListener("click", () => {
       if (inputFileFoto) inputFileFoto.value = "";
       if (inputFotoUrl) inputFotoUrl.value = "";
+      localCompressedFotoBase64 = "";
       if (previewFotoWrap) previewFotoWrap.style.display = "none";
     });
   }
@@ -300,10 +333,9 @@
 
       const nome = (inputNome && inputNome.value.trim()) || "Talita ❤️";
       let video = (inputVideoUrl && inputVideoUrl.value.trim()) || "";
-      let foto = (inputFotoUrl && inputFotoUrl.value.trim()) || "";
+      let foto = (inputFotoUrl && inputFotoUrl.value.trim()) || localCompressedFotoBase64 || "";
       let telegram = (inputTelegram && inputTelegram.value.trim()) || "https://t.me/";
 
-      // Calculate total seconds based on unit
       let tempoFinal = 60;
       const unidade = (inputTempoUnidade && inputTempoUnidade.value) || "s";
       const qtd = parseInt(inputTempo && inputTempo.value, 10) || 60;
@@ -322,18 +354,15 @@
         telegram = "https://" + telegram;
       }
 
-      const fallbackFoto = "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80";
-      const fallbackVideo = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4";
-
       const payload = {
         nome: nome,
-        video: video || fallbackVideo,
-        foto: foto || fallbackFoto,
+        video: video,
+        foto: foto,
         telegram: telegram,
         duracao: tempoFinal
       };
 
-      // Save locally
+      // Save locally to IndexedDB & LocalStorage
       await saveToIndexedDB("current_config", payload);
       try {
         localStorage.setItem("chamada_video_config", JSON.stringify(payload));
@@ -399,7 +428,7 @@
     });
   }
 
-  // Load Saved Defaults
+  // Pre-load saved configs
   try {
     const saved = localStorage.getItem("chamada_video_config");
     if (saved) {
@@ -408,23 +437,6 @@
       if (inputVideoUrl && data.video && data.video.startsWith("http")) inputVideoUrl.value = data.video;
       if (inputFotoUrl && data.foto && data.foto.startsWith("http")) inputFotoUrl.value = data.foto;
       if (inputTelegram && data.telegram) inputTelegram.value = data.telegram;
-      if (data.duracao) {
-        if (data.duracao === "auto") {
-          if (inputTempoUnidade) inputTempoUnidade.value = "auto";
-        } else {
-          const d = parseInt(data.duracao, 10);
-          if (d >= 3600 && d % 3600 === 0) {
-            if (inputTempo) inputTempo.value = d / 3600;
-            if (inputTempoUnidade) inputTempoUnidade.value = "h";
-          } else if (d >= 60 && d % 60 === 0) {
-            if (inputTempo) inputTempo.value = d / 60;
-            if (inputTempoUnidade) inputTempoUnidade.value = "m";
-          } else {
-            if (inputTempo) inputTempo.value = d;
-            if (inputTempoUnidade) inputTempoUnidade.value = "s";
-          }
-        }
-      }
     }
   } catch (e) {}
 

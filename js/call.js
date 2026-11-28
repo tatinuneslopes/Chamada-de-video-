@@ -1,5 +1,6 @@
 // ========================================================
 // CHAMADA DE VÍDEO - CLIENT ENGINE (ULTRA-REALISTA & INDEPENDENTE)
+// - Nunca fica com tela preta: prioriza vídeo e foto enviados
 // - Vídeo em loop contínuo: nunca trava nem congela
 // - Áudio com desbloqueio instantâneo para todos os celulares
 // - Suporte a qualquer duração (segundos, minutos, horas ou duração do vídeo)
@@ -11,8 +12,8 @@
 
   const DEFAULT_CONFIG = {
     nome: "Talita ❤️",
-    foto: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=600&q=80",
-    video: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+    foto: "",
+    video: "",
     telegram: "https://t.me/",
     duracao: 60,
     tituloAgradecimento: "Gostou da chamada exclusiva?",
@@ -77,65 +78,7 @@
     }
   }
 
-  // Load Config
-  async function resolveConfig() {
-    const params = new URLSearchParams(window.location.search);
-    let fromUrl = {};
-
-    // 1. Check ?data= parameter
-    if (params.has("data")) {
-      const decodedStr = safeBase64Decode(params.get("data"));
-      if (decodedStr) {
-        try {
-          const parsed = JSON.parse(decodedStr);
-          Object.assign(fromUrl, parsed);
-        } catch (e) {
-          console.warn("Falha no JSON do parâmetro data:", e);
-        }
-      }
-    }
-
-    // 2. Direct query parameters
-    if (params.has("nome")) fromUrl.nome = params.get("nome");
-    if (params.has("foto")) fromUrl.foto = params.get("foto");
-    if (params.has("video")) fromUrl.video = params.get("video");
-    if (params.has("telegram")) fromUrl.telegram = params.get("telegram");
-
-    if (params.has("duracao")) {
-      const d = params.get("duracao");
-      fromUrl.duracao = d === "auto" ? "auto" : parseInt(d, 10) || 60;
-    } else if (params.has("tempo")) {
-      const t = params.get("tempo");
-      fromUrl.duracao = t === "auto" ? "auto" : parseInt(t, 10) || 60;
-    }
-
-    if (fromUrl.nome || fromUrl.video || fromUrl.foto || fromUrl.telegram) {
-      callConfig = Object.assign({}, DEFAULT_CONFIG, fromUrl);
-      return callConfig;
-    }
-
-    // 3. Fallback to local storage (for testing on same device)
-    try {
-      const localData = await loadFromIndexedDB("current_config");
-      if (localData && (localData.video || localData.foto || localData.nome)) {
-        callConfig = Object.assign({}, DEFAULT_CONFIG, localData);
-        return callConfig;
-      }
-    } catch (e) {}
-
-    try {
-      const saved = localStorage.getItem("chamada_video_config");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        callConfig = Object.assign({}, DEFAULT_CONFIG, parsed);
-        return callConfig;
-      }
-    } catch (e) {}
-
-    return callConfig;
-  }
-
-  // IndexedDB loader
+  // Load from IndexedDB
   function loadFromIndexedDB(key) {
     return new Promise((resolve) => {
       try {
@@ -178,24 +121,81 @@
     return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   }
 
-  // Render UI with Anti-Broken Image & Video Preload
-  function renderUI() {
-    const fotoSrc = callConfig.foto || DEFAULT_CONFIG.foto;
-    const nomeText = callConfig.nome || "Talita ❤️";
+  // Load Config
+  async function resolveConfig() {
+    const params = new URLSearchParams(window.location.search);
+    let fromUrl = {};
 
-    if (elBgBlur) {
-      elBgBlur.style.backgroundImage = `url("${fotoSrc}")`;
+    // 1. Check ?data= parameter
+    if (params.has("data")) {
+      const decodedStr = safeBase64Decode(params.get("data"));
+      if (decodedStr) {
+        try {
+          const parsed = JSON.parse(decodedStr);
+          Object.assign(fromUrl, parsed);
+        } catch (e) {
+          console.warn("Falha no JSON do parâmetro data:", e);
+        }
+      }
     }
 
-    [elAvatarImg, elActiveThumb, elEndedThumb].forEach((img) => {
-      if (!img) return;
-      img.onerror = function () {
-        if (this.src !== DEFAULT_CONFIG.foto) {
-          this.src = DEFAULT_CONFIG.foto;
+    // 2. Direct query parameters
+    if (params.has("nome")) fromUrl.nome = params.get("nome");
+    if (params.has("foto") && params.get("foto").length > 5) fromUrl.foto = params.get("foto");
+    if (params.has("video") && params.get("video").length > 5) fromUrl.video = params.get("video");
+    if (params.has("telegram")) fromUrl.telegram = params.get("telegram");
+
+    if (params.has("duracao")) {
+      const d = params.get("duracao");
+      fromUrl.duracao = d === "auto" ? "auto" : parseInt(d, 10) || 60;
+    } else if (params.has("tempo")) {
+      const t = params.get("tempo");
+      fromUrl.duracao = t === "auto" ? "auto" : parseInt(t, 10) || 60;
+    }
+
+    // Merge URL params
+    callConfig = Object.assign({}, DEFAULT_CONFIG, fromUrl);
+
+    // 3. Fallback: check IndexedDB if foto or video are missing or local device
+    try {
+      const localData = await loadFromIndexedDB("current_config");
+      if (localData) {
+        if (!callConfig.foto && localData.foto) callConfig.foto = localData.foto;
+        if (!callConfig.video && localData.video) callConfig.video = localData.video;
+        if (!callConfig.nome && localData.nome) callConfig.nome = localData.nome;
+      }
+    } catch (e) {}
+
+    // Check raw blobs stored in IndexedDB on the device
+    try {
+      if (!callConfig.foto) {
+        const fotoBlob = await loadFromIndexedDB("local_foto_blob");
+        if (fotoBlob) {
+          callConfig.foto = URL.createObjectURL(fotoBlob);
         }
-      };
-      img.src = fotoSrc;
-    });
+      }
+      if (!callConfig.video) {
+        const videoBlob = await loadFromIndexedDB("local_video_blob");
+        if (videoBlob) {
+          callConfig.video = URL.createObjectURL(videoBlob);
+        }
+      }
+    } catch (e) {}
+
+    return callConfig;
+  }
+
+  // Render UI
+  function renderUI() {
+    const nomeText = callConfig.nome || "Talita ❤️";
+
+    if (callConfig.foto) {
+      if (elBgBlur) elBgBlur.style.backgroundImage = `url("${callConfig.foto}")`;
+      [elAvatarImg, elActiveThumb, elEndedThumb].forEach((img) => {
+        if (!img) return;
+        img.src = callConfig.foto;
+      });
+    }
 
     if (elCallerName) elCallerName.textContent = nomeText;
     if (elActiveName) elActiveName.textContent = nomeText;
@@ -210,14 +210,14 @@
       elBtnTelegram.href = teleUrl;
     }
 
-    // Configure video element
+    // Video Element
     if (elCallVideo) {
       elCallVideo.loop = (callConfig.duracao !== "auto");
       elCallVideo.setAttribute("playsinline", "");
       elCallVideo.setAttribute("webkit-playsinline", "");
       elCallVideo.setAttribute("x5-playsinline", "");
 
-      // Handle video loop and ended events
+      // Loop handler
       elCallVideo.addEventListener("ended", () => {
         if (callConfig.duracao === "auto") {
           endCall();
@@ -227,15 +227,12 @@
         }
       });
 
-      // Video error fallback
+      // Video error fallback to IndexedDB
       elCallVideo.onerror = async function () {
-        console.warn("Vídeo principal falhou. Tentando IndexedDB...");
+        console.warn("Vídeo da URL falhou, buscando no armazenamento local...");
         const localBlob = await loadFromIndexedDB("local_video_blob");
         if (localBlob) {
           elCallVideo.src = URL.createObjectURL(localBlob);
-          elCallVideo.load();
-        } else if (elCallVideo.src !== DEFAULT_CONFIG.video) {
-          elCallVideo.src = DEFAULT_CONFIG.video;
           elCallVideo.load();
         }
       };
@@ -243,13 +240,21 @@
       if (callConfig.video) {
         elCallVideo.src = callConfig.video;
         elCallVideo.load();
+      } else {
+        // Try local indexedDB immediately
+        loadFromIndexedDB("local_video_blob").then((blob) => {
+          if (blob && elCallVideo) {
+            elCallVideo.src = URL.createObjectURL(blob);
+            elCallVideo.load();
+          }
+        });
       }
     }
 
     startIncomingRingtone();
   }
 
-  // Realistic Ringtone
+  // Ringtone
   function startIncomingRingtone() {
     function beep() {
       try {
@@ -294,7 +299,6 @@
 
     window.addEventListener("touchstart", function resumeAudio() {
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-      // Also pre-warm video on first touch
       if (elCallVideo && elCallVideo.paused) {
         elCallVideo.load();
       }
@@ -330,7 +334,7 @@
     } catch (e) {}
   }
 
-  // Activate Front Camera (PIP)
+  // Activate User Front Camera (Picture-In-Picture)
   async function startUserCamera() {
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
       try {
@@ -375,18 +379,18 @@
     if (elScreenIncoming) elScreenIncoming.style.display = "none";
     if (elScreenActive) elScreenActive.style.display = "flex";
 
-    // Activate Client Camera
+    // Start Client Camera
     startUserCamera();
 
-    // Start Model Video with Sound
+    // Start Model Video
     if (elCallVideo) {
       elCallVideo.muted = false;
       const playPromise = elCallVideo.play();
       if (playPromise !== undefined) {
         playPromise.then(() => {
-          // Playing smoothly with audio!
+          // Playing with audio
         }).catch((err) => {
-          console.warn("Autoplay bloqueado com som pelo navegador. Iniciando mudo e ativando no toque:", err);
+          console.warn("Autoplay com áudio bloqueado pelo navegador. Iniciando mudo e ativando no toque:", err);
           elCallVideo.muted = true;
           elCallVideo.play().catch(() => {});
           showUnmuteToast();
@@ -401,8 +405,8 @@
   function showUnmuteToast() {
     const hint = document.createElement("div");
     hint.textContent = "🔊 Toque na tela para ativar o áudio da modelo";
-    hint.style.cssText = "position:absolute;bottom:110px;left:50%;transform:translateX(-50%);background:rgba(255,45,117,0.9);color:#fff;padding:12px 24px;border-radius:30px;font-size:14px;font-weight:700;z-index:50;cursor:pointer;border:2px solid rgba(255,255,255,0.4);box-shadow:0 8px 30px rgba(255,45,117,0.6);text-align:center;width:max-content;max-width:90%;animation:pulseToast 1.5s infinite;";
-    
+    hint.style.cssText = "position:absolute;bottom:110px;left:50%;transform:translateX(-50%);background:rgba(255,45,117,0.95);color:#fff;padding:12px 24px;border-radius:30px;font-size:14px;font-weight:700;z-index:50;cursor:pointer;border:2px solid rgba(255,255,255,0.4);box-shadow:0 8px 30px rgba(255,45,117,0.6);text-align:center;width:max-content;max-width:90%;";
+
     hint.onclick = function () {
       if (elCallVideo) {
         elCallVideo.muted = false;
@@ -427,7 +431,7 @@
         elActiveTimer.textContent = formatSeconds(elapsed);
       }
 
-      // Check if video is stuck and kick it
+      // Check if video is paused and keep playing
       if (elCallVideo && elCallVideo.paused && !isCallEnded) {
         elCallVideo.play().catch(() => {});
       }
@@ -483,7 +487,6 @@
       maxDrag = elSliderTrack.clientWidth - elSliderHandle.clientWidth - 8;
       elSliderHandle.style.transition = "none";
 
-      // Unlock audio & video on touchstart gesture
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
       if (elCallVideo) elCallVideo.load();
     }
@@ -496,7 +499,6 @@
 
       elSliderHandle.style.transform = `translateX(${currentX}px)`;
 
-      // When dragged past 70%, trigger answer
       if (currentX >= maxDrag * 0.7) {
         isDragging = false;
         elSliderHandle.style.transform = `translateX(${maxDrag}px)`;
