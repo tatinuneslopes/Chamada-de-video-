@@ -1,14 +1,15 @@
 // ========================================================
-// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC (PERMANENTE & ROBUSTO)
-// - Upload permanente via /api/upload e /api/mirror (Catbox + Pomf)
-// - Compressão inteligente de foto (carregamento instantâneo)
-// - Preview ao vivo e geração de link limpo e curto
+// CHAMADA DE VÍDEO - CREATOR / ADMIN LOGIC (RÁPIDO & ROBUSTO)
+// - Upload 1-hop via /api/upload (Pomf/Catbox) para fotos e vídeos até 4MB
+// - Upload sem trava para vídeos grandes (qualquer tamanho) com resposta imediata
+// - Sem botão travado: gerar link funciona de forma fluida mesmo clicando rápido
 // ========================================================
 
 (function () {
   "use strict";
 
   const VERCEL_DIRECT_LIMIT = 4 * 1024 * 1024; // 4 MB
+  const MIRROR_SYNC_LIMIT = 16 * 1024 * 1024;  // 16 MB
 
   // Elements
   const inputNome = document.getElementById("adminNome");
@@ -41,26 +42,14 @@
   const toast = document.getElementById("toast");
 
   const defaultGenerateBtnHtml = btnGenerate ? btnGenerate.innerHTML : "";
-  let isUploadingVideo = false;
-  let isUploadingFoto = false;
+  let activeVideoUploadPromise = null;
+  let activeFotoUploadPromise = null;
 
   function showToast(msg) {
     if (!toast) return;
     toast.textContent = msg;
     toast.classList.add("show");
-    setTimeout(() => toast.classList.remove("show"), 3800);
-  }
-
-  function updateGenerateButtonState() {
-    if (!btnGenerate) return;
-    const busy = isUploadingVideo || isUploadingFoto;
-    btnGenerate.disabled = busy;
-    btnGenerate.style.opacity = busy ? "0.65" : "1";
-    if (busy) {
-      btnGenerate.innerHTML = "<span>⏳ AGUARDE O UPLOAD TERMINAR...</span>";
-    } else {
-      btnGenerate.innerHTML = defaultGenerateBtnHtml;
-    }
+    setTimeout(() => toast.classList.remove("show"), 3500);
   }
 
   function isBrokenLegacyHost(url) {
@@ -71,6 +60,17 @@
   function sanitizeFilename(name, fallbackExt) {
     const clean = String(name || `arquivo.${fallbackExt}`).replace(/[^a-zA-Z0-9._-]/g, "_");
     return clean.includes(".") ? clean : `${clean}.${fallbackExt}`;
+  }
+
+  function fetchWithTimeout(url, options, timeoutMs) {
+    if (typeof AbortController === "undefined") {
+      return fetch(url, options);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, Object.assign({}, options, { signal: controller.signal })).finally(() => {
+      clearTimeout(timer);
+    });
   }
 
   // Duration hint update
@@ -120,11 +120,15 @@
   // Direct Upload <= 4MB via /api/upload
   async function uploadSmallViaApi(blob, filename, contentType) {
     const endpoint = `/api/upload?filename=${encodeURIComponent(filename)}&type=${encodeURIComponent(contentType)}`;
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: blob
-    });
+    const res = await fetchWithTimeout(
+      endpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: blob
+      },
+      15000
+    );
     if (!res.ok) {
       throw new Error(`Erro HTTP ${res.status}`);
     }
@@ -135,28 +139,11 @@
     throw new Error((json && json.error) || "Falha no upload");
   }
 
-  // Large Upload > 4MB via CORS-simple filebin staging -> /api/mirror (or /api/v fallback for gigantic files)
-  async function uploadLargeViaMirror(file, filename, contentType, onStatus) {
-    const bin = "chamada" + Date.now() + Math.random().toString(36).slice(2, 6);
-    const stagingUrl = `https://filebin.net/${bin}/${encodeURIComponent(filename)}`;
-
-    if (onStatus) onStatus("⏳ Enviando vídeo (etapa 1/2)...");
-
-    // Use CORS-simple Blob (text/plain, zero custom headers) so browser never triggers blocked OPTIONS preflight
-    const plainBlob = new Blob([file], { type: "text/plain" });
-    const stageRes = await fetch(stagingUrl, {
-      method: "POST",
-      body: plainBlob
-    });
-
-    if (!stageRes.ok) {
-      throw new Error(`Falha ao enviar arquivo (${stageRes.status})`);
-    }
-
-    if (onStatus) onStatus("⏳ Finalizando link do vídeo (etapa 2/2)...");
-
-    try {
-      const mirrorRes = await fetch("/api/mirror", {
+  // Trigger mirror in background or with quick cap
+  function requestMirror(stagingUrl, filename, contentType, timeoutMs) {
+    return fetchWithTimeout(
+      "/api/mirror",
+      {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -164,27 +151,59 @@
           filename,
           contentType
         })
-      });
-
-      if (mirrorRes.ok) {
-        const json = await mirrorRes.json();
-        if (json && json.ok && json.url) {
-          return json.url;
-        }
-      }
-    } catch (mirrorErr) {
-      console.warn("Mirror direto excedeu tempo, ativando streaming direto:", mirrorErr);
-    }
-
-    // Automatic streaming fallback for very large videos (50MB-500MB+)
-    if (window.location.origin && window.location.origin.startsWith("http")) {
-      return `${window.location.origin}/api/v?b=${encodeURIComponent(bin)}&f=${encodeURIComponent(filename)}`;
-    }
-    throw new Error("Falha ao gerar link do vídeo");
+      },
+      timeoutMs
+    ).then(async (res) => {
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json && json.ok && json.url ? json.url : null;
+    }).catch(() => null);
   }
 
-  // Unified Permanent Upload with 1 automatic retry
-  async function uploadPermanentMedia(blobOrFile, filename, contentType, onStatus) {
+  // Large Upload > 4MB via CORS-simple filebin staging -> instant /api/v or fast mirror
+  async function uploadLargeFast(file, filename, contentType, onStatus) {
+    const bin = "chamada" + Date.now() + Math.random().toString(36).slice(2, 6);
+    const stagingUrl = `https://filebin.net/${bin}/${encodeURIComponent(filename)}`;
+    const instantStreamUrl =
+      window.location.origin && window.location.origin.startsWith("http")
+        ? `${window.location.origin}/api/v?b=${encodeURIComponent(bin)}&f=${encodeURIComponent(filename)}`
+        : stagingUrl;
+
+    if (onStatus) onStatus("⏳ Carregando vídeo...");
+
+    // CORS-simple Blob (text/plain, zero custom headers -> no blocked preflight)
+    const plainBlob = new Blob([file], { type: "text/plain" });
+    const stageRes = await fetchWithTimeout(
+      stagingUrl,
+      {
+        method: "POST",
+        body: plainBlob
+      },
+      60000
+    );
+
+    if (!stageRes.ok) {
+      throw new Error(`Falha ao enviar arquivo (${stageRes.status})`);
+    }
+
+    // For very large videos (> 16MB), unlock immediately with /api/v and upgrade silently in background
+    if (file.size > MIRROR_SYNC_LIMIT) {
+      requestMirror(stagingUrl, filename, contentType, 9500).then((permUrl) => {
+        if (permUrl && inputVideoUrl && inputVideoUrl.value === instantStreamUrl) {
+          inputVideoUrl.value = permUrl;
+        }
+      });
+      return instantStreamUrl;
+    }
+
+    // For medium videos (4MB - 16MB), try quick 6.5s mirror, otherwise instant /api/v
+    if (onStatus) onStatus("⏳ Finalizando link...");
+    const permUrl = await requestMirror(stagingUrl, filename, contentType, 6500);
+    return permUrl || instantStreamUrl;
+  }
+
+  // Unified Upload with 1 fast retry
+  async function uploadMediaFast(blobOrFile, filename, contentType, onStatus) {
     const safeName = sanitizeFilename(filename, contentType.startsWith("image/") ? "jpg" : "mp4");
 
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -192,19 +211,16 @@
         if (blobOrFile.size <= VERCEL_DIRECT_LIMIT) {
           return await uploadSmallViaApi(blobOrFile, safeName, contentType);
         } else {
-          return await uploadLargeViaMirror(blobOrFile, safeName, contentType, onStatus);
+          return await uploadLargeFast(blobOrFile, safeName, contentType, onStatus);
         }
       } catch (err) {
         console.warn(`Tentativa ${attempt} falhou:`, err);
-        if (attempt === 1 && onStatus) {
-          onStatus("⏳ Reconectando upload...");
-        }
       }
     }
     return null;
   }
 
-  // Compress Photo in Canvas to a crisp, lightweight JPEG Blob
+  // Compress Photo in Canvas to lightweight JPEG Blob
   function compressImageToBlob(file) {
     return new Promise((resolve) => {
       const reader = new FileReader();
@@ -231,11 +247,7 @@
             ctx.drawImage(img, 0, 0, width, height);
 
             if (canvas.toBlob) {
-              canvas.toBlob(
-                (blob) => resolve(blob || file),
-                "image/jpeg",
-                0.85
-              );
+              canvas.toBlob((blob) => resolve(blob || file), "image/jpeg", 0.85);
             } else {
               resolve(file);
             }
@@ -279,14 +291,10 @@
 
   // Handle Video Selection & Upload
   if (inputFileVideo) {
-    inputFileVideo.addEventListener("change", async function (e) {
+    inputFileVideo.addEventListener("change", function (e) {
       const file = e.target.files[0];
       if (!file) return;
 
-      isUploadingVideo = true;
-      updateGenerateButtonState();
-
-      // Clear stale URL so old video never leaks into the new link
       if (inputVideoUrl) inputVideoUrl.value = "";
 
       const localBlobUrl = URL.createObjectURL(file);
@@ -295,7 +303,7 @@
         previewVideoWrap.style.display = "flex";
         if (previewVideoName) previewVideoName.textContent = file.name;
         if (previewVideoStatus) {
-          previewVideoStatus.textContent = "⏳ Enviando vídeo permanente...";
+          previewVideoStatus.textContent = "⏳ Preparando vídeo...";
           previewVideoStatus.style.color = "#ffaa00";
         }
       }
@@ -306,48 +314,55 @@
         previewVideoPlayer.load();
       }
 
-      showToast("⏳ Enviando vídeo... Aguarde finalizar!");
-      await saveToIndexedDB("local_video_blob", file);
+      const task = (async () => {
+        try {
+          await saveToIndexedDB("local_video_blob", file);
 
-      const permanentUrl = await uploadPermanentMedia(
-        file,
-        file.name,
-        file.type || "video/mp4",
-        (statusMsg) => {
-          if (previewVideoStatus) previewVideoStatus.textContent = statusMsg;
-        }
-      );
+          const url = await uploadMediaFast(
+            file,
+            file.name,
+            file.type || "video/mp4",
+            (statusMsg) => {
+              if (previewVideoStatus) previewVideoStatus.textContent = statusMsg;
+            }
+          );
 
-      isUploadingVideo = false;
-      updateGenerateButtonState();
+          if (url) {
+            if (inputVideoUrl) inputVideoUrl.value = url;
+            if (previewVideoStatus) {
+              previewVideoStatus.textContent = "✓ Vídeo pronto!";
+              previewVideoStatus.style.color = "#10d070";
+            }
+            showToast("✓ Vídeo pronto!");
+          } else {
+            if (previewVideoStatus) {
+              previewVideoStatus.textContent = "⚠ Erro ao carregar vídeo. Tente novamente ou cole o link MP4 abaixo.";
+              previewVideoStatus.style.color = "#ff4d6d";
+            }
+            showToast("⚠ Erro de conexão ao enviar vídeo. Tente novamente!");
+          }
+        } catch (err) {
+          if (previewVideoStatus) {
+            previewVideoStatus.textContent = "⚠ Erro ao carregar vídeo. Tente novamente.";
+            previewVideoStatus.style.color = "#ff4d6d";
+          }
+        } finally {
+          if (activeVideoUploadPromise === task) {
+            activeVideoUploadPromise = null;
+          }
+        }
+      })();
 
-      if (permanentUrl) {
-        if (inputVideoUrl) inputVideoUrl.value = permanentUrl;
-        if (previewVideoStatus) {
-          previewVideoStatus.textContent = "✓ Vídeo salvo e pronto para qualquer cliente!";
-          previewVideoStatus.style.color = "#10d070";
-        }
-        showToast("✓ Vídeo pronto! Link permanente gerado.");
-      } else {
-        if (previewVideoStatus) {
-          previewVideoStatus.textContent = "⚠ Erro de conexão ao enviar vídeo. Clique para tentar novamente ou cole um link MP4 abaixo.";
-          previewVideoStatus.style.color = "#ff4d6d";
-        }
-        showToast("⚠ Erro de conexão ao enviar o vídeo. Tente novamente!");
-      }
+      activeVideoUploadPromise = task;
     });
   }
 
   // Handle Photo Selection & Upload
   if (inputFileFoto) {
-    inputFileFoto.addEventListener("change", async function (e) {
+    inputFileFoto.addEventListener("change", function (e) {
       const file = e.target.files[0];
       if (!file) return;
 
-      isUploadingFoto = true;
-      updateGenerateButtonState();
-
-      // Clear stale URL so old photo never leaks into the new link
       if (inputFotoUrl) inputFotoUrl.value = "";
 
       const localUrl = URL.createObjectURL(file);
@@ -356,47 +371,60 @@
         previewFotoWrap.style.display = "flex";
         if (previewFotoName) previewFotoName.textContent = file.name;
         if (previewFotoStatus) {
-          previewFotoStatus.textContent = "⏳ Enviando foto permanente...";
+          previewFotoStatus.textContent = "⏳ Preparando foto...";
           previewFotoStatus.style.color = "#ffaa00";
         }
       }
 
-      const compressedBlob = await compressImageToBlob(file);
-      await saveToIndexedDB("local_foto_blob", compressedBlob);
+      const task = (async () => {
+        try {
+          const compressedBlob = await compressImageToBlob(file);
+          await saveToIndexedDB("local_foto_blob", compressedBlob);
 
-      const photoFilename = (file.name || "modelo").replace(/\.[^.]+$/, "") + ".jpg";
-      const permanentUrl = await uploadPermanentMedia(
-        compressedBlob,
-        photoFilename,
-        "image/jpeg",
-        (statusMsg) => {
-          if (previewFotoStatus) previewFotoStatus.textContent = statusMsg;
-        }
-      );
+          const photoFilename = (file.name || "modelo").replace(/\.[^.]+$/, "") + ".jpg";
+          const url = await uploadMediaFast(
+            compressedBlob,
+            photoFilename,
+            "image/jpeg",
+            (statusMsg) => {
+              if (previewFotoStatus) previewFotoStatus.textContent = statusMsg;
+            }
+          );
 
-      isUploadingFoto = false;
-      updateGenerateButtonState();
+          if (url) {
+            if (inputFotoUrl) inputFotoUrl.value = url;
+            if (previewFotoStatus) {
+              previewFotoStatus.textContent = "✓ Foto pronta!";
+              previewFotoStatus.style.color = "#10d070";
+            }
+            showToast("✓ Foto pronta!");
+          } else {
+            if (previewFotoStatus) {
+              previewFotoStatus.textContent = "⚠ Erro ao enviar foto. Tente novamente ou cole o link abaixo.";
+              previewFotoStatus.style.color = "#ff4d6d";
+            }
+            showToast("⚠ Erro de conexão ao enviar foto.");
+          }
+        } catch (err) {
+          if (previewFotoStatus) {
+            previewFotoStatus.textContent = "⚠ Erro ao enviar foto. Tente novamente.";
+            previewFotoStatus.style.color = "#ff4d6d";
+          }
+        } finally {
+          if (activeFotoUploadPromise === task) {
+            activeFotoUploadPromise = null;
+          }
+        }
+      })();
 
-      if (permanentUrl) {
-        if (inputFotoUrl) inputFotoUrl.value = permanentUrl;
-        if (previewFotoStatus) {
-          previewFotoStatus.textContent = "✓ Foto salva e pronta!";
-          previewFotoStatus.style.color = "#10d070";
-        }
-        showToast("✓ Foto salva com sucesso!");
-      } else {
-        if (previewFotoStatus) {
-          previewFotoStatus.textContent = "⚠ Falha ao enviar foto. Tente novamente ou cole o link abaixo.";
-          previewFotoStatus.style.color = "#ff4d6d";
-        }
-        showToast("⚠ Erro ao enviar a foto. Tente novamente!");
-      }
+      activeFotoUploadPromise = task;
     });
   }
 
   // Remove Video
   if (btnRemoveVideo) {
     btnRemoveVideo.addEventListener("click", () => {
+      activeVideoUploadPromise = null;
       if (inputFileVideo) inputFileVideo.value = "";
       if (inputVideoUrl) inputVideoUrl.value = "";
       if (previewVideoPlayer) {
@@ -411,18 +439,23 @@
   // Remove Photo
   if (btnRemoveFoto) {
     btnRemoveFoto.addEventListener("click", () => {
+      activeFotoUploadPromise = null;
       if (inputFileFoto) inputFileFoto.value = "";
       if (inputFotoUrl) inputFotoUrl.value = "";
       if (previewFotoWrap) previewFotoWrap.style.display = "none";
     });
   }
 
-  // Generate Link
+  // Generate Link (waits seamlessly if an upload is in its final seconds)
   if (btnGenerate) {
     btnGenerate.addEventListener("click", async () => {
-      if (isUploadingVideo || isUploadingFoto) {
-        showToast("⏳ Aguarde o upload terminar para gerar o link!");
-        return;
+      if (activeVideoUploadPromise || activeFotoUploadPromise) {
+        btnGenerate.innerHTML = "<span>⏳ FINALIZANDO LINK...</span>";
+        showToast("⏳ Concluindo preparação do link...");
+        try {
+          await Promise.all([activeVideoUploadPromise, activeFotoUploadPromise]);
+        } catch (e) {}
+        btnGenerate.innerHTML = defaultGenerateBtnHtml;
       }
 
       const nome = (inputNome && inputNome.value.trim()) || "Talita ❤️";
@@ -462,7 +495,6 @@
         duracao: tempoFinal
       };
 
-      // Save locally for convenience
       await saveToIndexedDB("current_config", payload);
       try {
         localStorage.setItem("chamada_video_config", JSON.stringify(payload));
@@ -473,7 +505,6 @@
         baseUrl = ".";
       }
 
-      // Build clean, compact URL (no huge base64 duplication!)
       let finalUrl = `${baseUrl}/?nome=${encodeURIComponent(nome)}&duracao=${tempoFinal}&telegram=${encodeURIComponent(telegram)}`;
       if (foto && foto.startsWith("http")) {
         finalUrl += `&foto=${encodeURIComponent(foto)}`;
@@ -517,7 +548,7 @@
     });
   }
 
-  // Pre-load saved configs (ignoring broken/expired legacy hosts)
+  // Pre-load saved configs (ignoring broken legacy hosts)
   try {
     const saved = localStorage.getItem("chamada_video_config");
     if (saved) {

@@ -6,7 +6,7 @@ function sanitizeFilename(name, fallbackExt = "bin") {
   return clean.includes(".") ? clean : `${clean}.${fallbackExt}`;
 }
 
-function postMultipart(targetUrl, fields, fileField, filename, contentType, buffer) {
+function postMultipart(targetUrl, fields, fileField, filename, contentType, buffer, timeoutMs = 8500) {
   return new Promise((resolve, reject) => {
     const boundary = "----AntigravityForm" + Math.random().toString(36).slice(2);
     const parts = [];
@@ -37,7 +37,7 @@ function postMultipart(targetUrl, fields, fileField, filename, contentType, buff
           "Content-Length": body.length,
           "User-Agent": "curl/8.4.0"
         },
-        timeout: 45000
+        timeout: timeoutMs
       },
       (res) => {
         const chunks = [];
@@ -60,38 +60,49 @@ function postMultipart(targetUrl, fields, fileField, filename, contentType, buff
   });
 }
 
-function streamMultipartToCatbox(sourceRes, contentLength, filename, contentType) {
+function streamMultipart(targetUrl, fields, fileField, sourceRes, contentLength, filename, contentType, parseResult) {
   return new Promise((resolve, reject) => {
     const boundary = "----AntigravityStream" + Math.random().toString(36).slice(2);
-    const header = Buffer.from(
-      `--${boundary}\r\nContent-Disposition: form-data; name="reqtype"\r\n\r\nfileupload\r\n` +
-      `--${boundary}\r\nContent-Disposition: form-data; name="fileToUpload"; filename="${filename}"\r\nContent-Type: ${contentType || "video/mp4"}\r\n\r\n`
+    const headerParts = [];
+    for (const [k, v] of Object.entries(fields || {})) {
+      headerParts.push(`--${boundary}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`);
+    }
+    headerParts.push(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${fileField}"; filename="${filename}"\r\nContent-Type: ${contentType || "video/mp4"}\r\n\r\n`
     );
+
+    const header = Buffer.from(headerParts.join(""));
     const footer = Buffer.from(`\r\n--${boundary}--\r\n`);
     const totalLength = header.length + contentLength + footer.length;
+    const parsed = new URL(targetUrl);
 
     const req = https.request(
       {
-        hostname: "catbox.moe",
-        port: 443,
-        path: "/user/api.php",
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: parsed.pathname + parsed.search,
         method: "POST",
         headers: {
           "Content-Type": `multipart/form-data; boundary=${boundary}`,
           "Content-Length": totalLength,
           "User-Agent": "curl/8.4.0"
         },
-        timeout: 50000
+        timeout: 9000
       },
       (res) => {
         const chunks = [];
         res.on("data", (c) => chunks.push(c));
         res.on("end", () => {
           const text = Buffer.concat(chunks).toString("utf8").trim();
-          if (res.statusCode === 200 && text.startsWith("https://")) {
-            resolve({ ok: true, url: text, provider: "catbox-stream" });
-          } else {
-            reject(new Error(`catbox:${res.statusCode}:${text.slice(0, 80)}`));
+          try {
+            const url = parseResult(res.statusCode, text);
+            if (url) {
+              resolve({ ok: true, url });
+            } else {
+              reject(new Error(`Upload rejeitado (${res.statusCode})`));
+            }
+          } catch (e) {
+            reject(e);
           }
         });
       }
@@ -103,7 +114,7 @@ function streamMultipartToCatbox(sourceRes, contentLength, filename, contentType
     });
     req.on("timeout", () => {
       sourceRes.destroy();
-      req.destroy(new Error("Stream upload timeout"));
+      req.destroy(new Error("Stream timeout"));
     });
 
     req.write(header);
@@ -127,26 +138,7 @@ async function uploadBufferToPermanentHost(buffer, filename, contentType) {
   const safeName = sanitizeFilename(filename, contentType && contentType.startsWith("image/") ? "jpg" : "mp4");
   const errors = [];
 
-  // 1. Primary: Catbox.moe (Permanent, CORS *, Range 206 supported, up to 200MB)
-  try {
-    const res = await postMultipart(
-      "https://catbox.moe/user/api.php",
-      { reqtype: "fileupload" },
-      "fileToUpload",
-      safeName,
-      contentType,
-      buffer
-    );
-    const url = (res.body || "").trim();
-    if (res.status === 200 && url.startsWith("https://")) {
-      return { ok: true, url, provider: "catbox" };
-    }
-    errors.push(`catbox:${res.status}:${url.slice(0, 80)}`);
-  } catch (err) {
-    errors.push(`catbox:${err.message}`);
-  }
-
-  // 2. Backup: Pomf.lain.la (Permanent, Range 206 supported, up to 100MB)
+  // 1. Primary: Pomf.lain.la (Fast from Vercel, permanent, Range 206 supported, up to 100MB)
   try {
     const res = await postMultipart(
       "https://pomf.lain.la/upload.php",
@@ -154,7 +146,8 @@ async function uploadBufferToPermanentHost(buffer, filename, contentType) {
       "files[]",
       safeName,
       contentType,
-      buffer
+      buffer,
+      7000
     );
     if (res.status === 200) {
       const json = JSON.parse(res.body);
@@ -162,9 +155,29 @@ async function uploadBufferToPermanentHost(buffer, filename, contentType) {
         return { ok: true, url: json.files[0].url, provider: "pomf" };
       }
     }
-    errors.push(`pomf:${res.status}:${(res.body || "").slice(0, 80)}`);
+    errors.push(`pomf:${res.status}`);
   } catch (err) {
     errors.push(`pomf:${err.message}`);
+  }
+
+  // 2. Backup: Catbox.moe (Permanent, CORS *, Range 206 supported, up to 200MB)
+  try {
+    const res = await postMultipart(
+      "https://catbox.moe/user/api.php",
+      { reqtype: "fileupload" },
+      "fileToUpload",
+      safeName,
+      contentType,
+      buffer,
+      7000
+    );
+    const url = (res.body || "").trim();
+    if (res.status === 200 && url.startsWith("https://")) {
+      return { ok: true, url, provider: "catbox" };
+    }
+    errors.push(`catbox:${res.status}:${url.slice(0, 60)}`);
+  } catch (err) {
+    errors.push(`catbox:${err.message}`);
   }
 
   return { ok: false, error: errors.join(" | ") };
@@ -185,7 +198,7 @@ function openStreamWithRedirects(targetUrl, maxRedirects = 5) {
           "User-Agent": "curl/8.4.0",
           Accept: "*/*"
         },
-        timeout: 45000
+        timeout: 8000
       },
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && maxRedirects > 0) {
@@ -217,22 +230,56 @@ async function mirrorUrlToPermanentHost(sourceUrl, filename, contentType) {
   const contentLength = parseInt(res.headers["content-length"], 10);
   const resolvedType = contentType || res.headers["content-type"] || "video/mp4";
 
-  // Stream directly to Catbox if content-length is known and <= 200MB (saves RAM and halves latency)
-  if (Number.isFinite(contentLength) && contentLength > 0 && contentLength <= 200 * 1024 * 1024) {
-    try {
-      return await streamMultipartToCatbox(res, contentLength, safeName, resolvedType);
-    } catch (streamErr) {
-      // If Catbox stream fails on a <= 100MB file, re-open stream and try buffered Pomf backup
-      if (contentLength <= 100 * 1024 * 1024) {
+  // Single-pass stream directly to Pomf (<= 100MB) or Catbox (<= 200MB)
+  if (Number.isFinite(contentLength) && contentLength > 0) {
+    if (contentLength <= 100 * 1024 * 1024) {
+      try {
+        const pomfRes = await streamMultipart(
+          "https://pomf.lain.la/upload.php",
+          {},
+          "files[]",
+          res,
+          contentLength,
+          safeName,
+          resolvedType,
+          (status, text) => {
+            if (status !== 200) return null;
+            const json = JSON.parse(text);
+            return json && json.success && json.files && json.files[0] && json.files[0].url;
+          }
+        );
+        return { ok: true, url: pomfRes.url, provider: "pomf-stream" };
+      } catch (pomfErr) {
+        // Re-open stream once and try Catbox
         const res2 = await openStreamWithRedirects(sourceUrl);
-        const buffer = await collectStreamBuffer(res2, 100 * 1024 * 1024);
-        return await uploadBufferToPermanentHost(buffer, safeName, resolvedType);
+        const catRes = await streamMultipart(
+          "https://catbox.moe/user/api.php",
+          { reqtype: "fileupload" },
+          "fileToUpload",
+          res2,
+          contentLength,
+          safeName,
+          resolvedType,
+          (status, text) => (status === 200 && text.startsWith("https://") ? text : null)
+        );
+        return { ok: true, url: catRes.url, provider: "catbox-stream" };
       }
-      return { ok: false, error: streamErr.message };
+    } else if (contentLength <= 200 * 1024 * 1024) {
+      const catRes = await streamMultipart(
+        "https://catbox.moe/user/api.php",
+        { reqtype: "fileupload" },
+        "fileToUpload",
+        res,
+        contentLength,
+        safeName,
+        resolvedType,
+        (status, text) => (status === 200 && text.startsWith("https://") ? text : null)
+      );
+      return { ok: true, url: catRes.url, provider: "catbox-stream" };
     }
   }
 
-  const buffer = await collectStreamBuffer(res, 150 * 1024 * 1024);
+  const buffer = await collectStreamBuffer(res, 100 * 1024 * 1024);
   return await uploadBufferToPermanentHost(buffer, safeName, resolvedType);
 }
 
