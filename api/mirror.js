@@ -1,4 +1,4 @@
-const { uploadBufferToPermanentHost, downloadWithRedirects } = require("./_uploader");
+const { mirrorUrlToPermanentHost } = require("./_uploader");
 
 const ALLOWED_STAGING_HOSTS = new Set(["filebin.net", "litter.catbox.moe"]);
 
@@ -46,15 +46,10 @@ module.exports = async function handler(req, res) {
       return res.status(400).json({ ok: false, error: "Origem não permitida" });
     }
 
-    const downloaded = await downloadWithRedirects(sourceUrl);
     const filename = body.filename || "video.mp4";
-    const contentType = body.contentType || downloaded.contentType || "video/mp4";
+    const contentType = body.contentType || "video/mp4";
 
-    if (!downloaded.buffer || downloaded.buffer.length === 0) {
-      return res.status(502).json({ ok: false, error: "Arquivo baixado veio vazio" });
-    }
-
-    const result = await uploadBufferToPermanentHost(downloaded.buffer, filename, contentType);
+    const result = await mirrorUrlToPermanentHost(sourceUrl, filename, contentType);
     if (!result.ok) {
       return res.status(502).json(result);
     }

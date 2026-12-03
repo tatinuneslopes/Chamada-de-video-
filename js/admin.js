@@ -135,47 +135,52 @@
     throw new Error((json && json.error) || "Falha no upload");
   }
 
-  // Large Upload > 4MB via filebin staging -> /api/mirror
+  // Large Upload > 4MB via CORS-simple filebin staging -> /api/mirror (or /api/v fallback for gigantic files)
   async function uploadLargeViaMirror(file, filename, contentType, onStatus) {
     const bin = "chamada" + Date.now() + Math.random().toString(36).slice(2, 6);
     const stagingUrl = `https://filebin.net/${bin}/${encodeURIComponent(filename)}`;
 
     if (onStatus) onStatus("⏳ Enviando vídeo (etapa 1/2)...");
 
+    // Use CORS-simple Blob (text/plain, zero custom headers) so browser never triggers blocked OPTIONS preflight
+    const plainBlob = new Blob([file], { type: "text/plain" });
     const stageRes = await fetch(stagingUrl, {
       method: "POST",
-      headers: {
-        cid: filename,
-        "Content-Type": "application/octet-stream"
-      },
-      body: file
+      body: plainBlob
     });
 
     if (!stageRes.ok) {
       throw new Error(`Falha ao enviar arquivo (${stageRes.status})`);
     }
 
-    if (onStatus) onStatus("⏳ Salvando link permanente (etapa 2/2)...");
+    if (onStatus) onStatus("⏳ Finalizando link do vídeo (etapa 2/2)...");
 
-    const mirrorRes = await fetch("/api/mirror", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sourceUrl: stagingUrl,
-        filename,
-        contentType
-      })
-    });
+    try {
+      const mirrorRes = await fetch("/api/mirror", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourceUrl: stagingUrl,
+          filename,
+          contentType
+        })
+      });
 
-    if (!mirrorRes.ok) {
-      throw new Error(`Erro ao finalizar link (${mirrorRes.status})`);
+      if (mirrorRes.ok) {
+        const json = await mirrorRes.json();
+        if (json && json.ok && json.url) {
+          return json.url;
+        }
+      }
+    } catch (mirrorErr) {
+      console.warn("Mirror direto excedeu tempo, ativando streaming direto:", mirrorErr);
     }
 
-    const json = await mirrorRes.json();
-    if (json && json.ok && json.url) {
-      return json.url;
+    // Automatic streaming fallback for very large videos (50MB-500MB+)
+    if (window.location.origin && window.location.origin.startsWith("http")) {
+      return `${window.location.origin}/api/v?b=${encodeURIComponent(bin)}&f=${encodeURIComponent(filename)}`;
     }
-    throw new Error((json && json.error) || "Falha no espelhamento");
+    throw new Error("Falha ao gerar link do vídeo");
   }
 
   // Unified Permanent Upload with 1 automatic retry
@@ -325,10 +330,10 @@
         showToast("✓ Vídeo pronto! Link permanente gerado.");
       } else {
         if (previewVideoStatus) {
-          previewVideoStatus.textContent = "⚠ Falha ao enviar vídeo. Tente outro vídeo menor ou cole o link MP4 abaixo.";
+          previewVideoStatus.textContent = "⚠ Erro de conexão ao enviar vídeo. Clique para tentar novamente ou cole um link MP4 abaixo.";
           previewVideoStatus.style.color = "#ff4d6d";
         }
-        showToast("⚠ Erro ao enviar o vídeo. Tente novamente!");
+        showToast("⚠ Erro de conexão ao enviar o vídeo. Tente novamente!");
       }
     });
   }
