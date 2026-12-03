@@ -1,9 +1,9 @@
 // ========================================================
 // CHAMADA DE VÍDEO - CLIENT ENGINE (ULTRA-REALISTA & INDEPENDENTE)
-// - Nunca fica com tela preta: prioriza vídeo e foto enviados
-// - Vídeo em loop contínuo: nunca trava nem congela
-// - Áudio com desbloqueio instantâneo para todos os celulares
-// - Suporte a qualquer duração (segundos, minutos, horas ou duração do vídeo)
+// - Carregamento instantâneo de foto e vídeo sem tela preta
+// - Sem reset de buffer durante o arraste (play instantâneo)
+// - Vídeo em loop contínuo com áudio e desbloqueio automático
+// - Suporte a qualquer duração (segundos, minutos, horas ou vídeo inteiro)
 // - Câmera do cliente no topo (Picture-in-Picture)
 // ========================================================
 
@@ -60,6 +60,7 @@
   let audioCtx = null;
   let ringInterval = null;
   let userCameraStream = null;
+  let unmuteToastEl = null;
 
   // Safe Base64 decode
   function safeBase64Decode(str) {
@@ -126,7 +127,7 @@
     const params = new URLSearchParams(window.location.search);
     let fromUrl = {};
 
-    // 1. Check ?data= parameter
+    // 1. Backwards-compatible ?data= parameter
     if (params.has("data")) {
       const decodedStr = safeBase64Decode(params.get("data"));
       if (decodedStr) {
@@ -139,7 +140,7 @@
       }
     }
 
-    // 2. Direct query parameters
+    // 2. Direct query parameters (take priority over ?data=)
     if (params.has("nome")) fromUrl.nome = params.get("nome");
     if (params.has("foto") && params.get("foto").length > 5) fromUrl.foto = params.get("foto");
     if (params.has("video") && params.get("video").length > 5) fromUrl.video = params.get("video");
@@ -153,20 +154,18 @@
       fromUrl.duracao = t === "auto" ? "auto" : parseInt(t, 10) || 60;
     }
 
-    // Merge URL params
     callConfig = Object.assign({}, DEFAULT_CONFIG, fromUrl);
 
-    // 3. Fallback: check IndexedDB if foto or video are missing or local device
+    // 3. Fallback to IndexedDB only when URL did not supply foto/video
     try {
       const localData = await loadFromIndexedDB("current_config");
       if (localData) {
         if (!callConfig.foto && localData.foto) callConfig.foto = localData.foto;
         if (!callConfig.video && localData.video) callConfig.video = localData.video;
-        if (!callConfig.nome && localData.nome) callConfig.nome = localData.nome;
+        if (!params.has("nome") && localData.nome) callConfig.nome = localData.nome;
       }
     } catch (e) {}
 
-    // Check raw blobs stored in IndexedDB on the device
     try {
       if (!callConfig.foto) {
         const fotoBlob = await loadFromIndexedDB("local_foto_blob");
@@ -185,16 +184,34 @@
     return callConfig;
   }
 
+  function applyPhotoToUI(fotoSrc) {
+    if (!fotoSrc) return;
+    if (elBgBlur) elBgBlur.style.backgroundImage = `url("${fotoSrc}")`;
+    [elAvatarImg, elActiveThumb, elEndedThumb].forEach((img) => {
+      if (!img) return;
+      img.src = fotoSrc;
+    });
+    if (elCallVideo) {
+      elCallVideo.poster = fotoSrc;
+    }
+  }
+
   // Render UI
   function renderUI() {
     const nomeText = callConfig.nome || "Talita ❤️";
 
     if (callConfig.foto) {
-      if (elBgBlur) elBgBlur.style.backgroundImage = `url("${callConfig.foto}")`;
-      [elAvatarImg, elActiveThumb, elEndedThumb].forEach((img) => {
-        if (!img) return;
-        img.src = callConfig.foto;
-      });
+      applyPhotoToUI(callConfig.foto);
+
+      // If remote photo fails, try IndexedDB local copy as last-resort recovery
+      if (elAvatarImg) {
+        elAvatarImg.onerror = async () => {
+          const fotoBlob = await loadFromIndexedDB("local_foto_blob");
+          if (fotoBlob) {
+            applyPhotoToUI(URL.createObjectURL(fotoBlob));
+          }
+        };
+      }
     }
 
     if (elCallerName) elCallerName.textContent = nomeText;
@@ -210,14 +227,14 @@
       elBtnTelegram.href = teleUrl;
     }
 
-    // Video Element
+    // Configure Video Element once (never re-call .load() on touch!)
     if (elCallVideo) {
       elCallVideo.loop = (callConfig.duracao !== "auto");
+      elCallVideo.preload = "auto";
       elCallVideo.setAttribute("playsinline", "");
       elCallVideo.setAttribute("webkit-playsinline", "");
       elCallVideo.setAttribute("x5-playsinline", "");
 
-      // Loop handler
       elCallVideo.addEventListener("ended", () => {
         if (callConfig.duracao === "auto") {
           endCall();
@@ -227,13 +244,21 @@
         }
       });
 
-      // Video error fallback to IndexedDB
+      elCallVideo.addEventListener("canplay", () => {
+        if (isCallAnswered && !isCallEnded && elCallVideo.paused) {
+          elCallVideo.play().catch(() => {});
+        }
+      });
+
       elCallVideo.onerror = async function () {
-        console.warn("Vídeo da URL falhou, buscando no armazenamento local...");
+        console.warn("Falha ao carregar vídeo da URL, tentando cópia local...");
         const localBlob = await loadFromIndexedDB("local_video_blob");
         if (localBlob) {
           elCallVideo.src = URL.createObjectURL(localBlob);
           elCallVideo.load();
+          if (isCallAnswered && !isCallEnded) {
+            elCallVideo.play().catch(() => {});
+          }
         }
       };
 
@@ -241,7 +266,6 @@
         elCallVideo.src = callConfig.video;
         elCallVideo.load();
       } else {
-        // Try local indexedDB immediately
         loadFromIndexedDB("local_video_blob").then((blob) => {
           if (blob && elCallVideo) {
             elCallVideo.src = URL.createObjectURL(blob);
@@ -299,9 +323,6 @@
 
     window.addEventListener("touchstart", function resumeAudio() {
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-      if (elCallVideo && elCallVideo.paused) {
-        elCallVideo.load();
-      }
       window.removeEventListener("touchstart", resumeAudio);
     }, { once: true });
   }
@@ -370,6 +391,47 @@
     }
   }
 
+  function tryUnmuteVideo() {
+    if (!elCallVideo) return;
+    elCallVideo.muted = false;
+    if (elCallVideo.paused) {
+      elCallVideo.play().catch(() => {});
+    }
+    if (unmuteToastEl && unmuteToastEl.parentNode) {
+      unmuteToastEl.remove();
+      unmuteToastEl = null;
+    }
+  }
+
+  function showUnmuteToast() {
+    if (unmuteToastEl) return;
+    const hint = document.createElement("div");
+    hint.textContent = "🔊 Toque na tela para ativar o áudio da modelo";
+    hint.style.cssText = "position:absolute;bottom:110px;left:50%;transform:translateX(-50%);background:rgba(255,45,117,0.95);color:#fff;padding:12px 24px;border-radius:30px;font-size:14px;font-weight:700;z-index:50;cursor:pointer;border:2px solid rgba(255,255,255,0.4);box-shadow:0 8px 30px rgba(255,45,117,0.6);text-align:center;width:max-content;max-width:90%;";
+
+    hint.onclick = function (e) {
+      e.stopPropagation();
+      tryUnmuteVideo();
+    };
+
+    unmuteToastEl = hint;
+    if (elScreenActive) elScreenActive.appendChild(hint);
+
+    // Unmute automatically on the very next tap/release
+    const autoUnlock = () => {
+      tryUnmuteVideo();
+    };
+    window.addEventListener("touchend", autoUnlock, { once: true });
+    window.addEventListener("click", autoUnlock, { once: true });
+
+    setTimeout(() => {
+      if (unmuteToastEl && unmuteToastEl.parentNode) {
+        unmuteToastEl.remove();
+        unmuteToastEl = null;
+      }
+    }, 8000);
+  }
+
   // Answer Call
   function answerCall() {
     if (isCallAnswered || isCallEnded) return;
@@ -382,14 +444,12 @@
     // Start Client Camera
     startUserCamera();
 
-    // Start Model Video
+    // Play Model Video
     if (elCallVideo) {
       elCallVideo.muted = false;
       const playPromise = elCallVideo.play();
       if (playPromise !== undefined) {
-        playPromise.then(() => {
-          // Playing with audio
-        }).catch((err) => {
+        playPromise.catch((err) => {
           console.warn("Autoplay com áudio bloqueado pelo navegador. Iniciando mudo e ativando no toque:", err);
           elCallVideo.muted = true;
           elCallVideo.play().catch(() => {});
@@ -400,23 +460,6 @@
 
     callStartTime = Date.now();
     startCallTimer();
-  }
-
-  function showUnmuteToast() {
-    const hint = document.createElement("div");
-    hint.textContent = "🔊 Toque na tela para ativar o áudio da modelo";
-    hint.style.cssText = "position:absolute;bottom:110px;left:50%;transform:translateX(-50%);background:rgba(255,45,117,0.95);color:#fff;padding:12px 24px;border-radius:30px;font-size:14px;font-weight:700;z-index:50;cursor:pointer;border:2px solid rgba(255,255,255,0.4);box-shadow:0 8px 30px rgba(255,45,117,0.6);text-align:center;width:max-content;max-width:90%;";
-
-    hint.onclick = function () {
-      if (elCallVideo) {
-        elCallVideo.muted = false;
-        if (elCallVideo.paused) elCallVideo.play();
-      }
-      hint.remove();
-    };
-
-    if (elScreenActive) elScreenActive.appendChild(hint);
-    setTimeout(() => { if (hint.parentNode) hint.remove(); }, 8000);
   }
 
   // Timer
@@ -431,8 +474,7 @@
         elActiveTimer.textContent = formatSeconds(elapsed);
       }
 
-      // Check if video is paused and keep playing
-      if (elCallVideo && elCallVideo.paused && !isCallEnded) {
+      if (elCallVideo && elCallVideo.paused && !isCallEnded && elCallVideo.readyState >= 2) {
         elCallVideo.play().catch(() => {});
       }
 
@@ -488,7 +530,6 @@
       elSliderHandle.style.transition = "none";
 
       if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-      if (elCallVideo) elCallVideo.load();
     }
 
     function onMove(e) {
@@ -552,12 +593,7 @@
     if (elScreenActive) {
       elScreenActive.addEventListener("click", () => {
         if (elCallVideo) {
-          if (elCallVideo.muted) {
-            elCallVideo.muted = false;
-          }
-          if (elCallVideo.paused) {
-            elCallVideo.play().catch(() => {});
-          }
+          tryUnmuteVideo();
         }
       });
     }
